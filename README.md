@@ -1,32 +1,38 @@
-# servworx
-
-<div align="center">
-  <img src="static/logo.svg" width="120" height="120" alt="servworx logo">
-</div>
-
-![Build and Publish Docker Image](https://github.com/arumes31/servworx/actions/workflows/docker-publish.yml/badge.svg)
-![Daily Security Scan](https://github.com/arumes31/servworx/actions/workflows/security-scan.yml/badge.svg)
-![Go Version](https://img.shields.io/badge/Go-1.26.10+-00ADD8.svg?style=flat-square&logo=go&logoColor=white)
-![Docker Image Size](https://img.shields.io/docker/image-size/arumes31/servworx/latest?style=flat-square&logo=docker&logoColor=white&color=2496ED)
-![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)
-![Repo Size](https://img.shields.io/github/repo-size/arumes31/servworx?style=flat-square)
-![Last Commit](https://img.shields.io/github/last-commit/arumes31/servworx?style=flat-square&color=orange)
-
 <p align="center">
-  <strong>A lightweight, ultra-reliable self-healing Docker container monitor and automatic restarter written in Go.</strong>
+  <img src="./assets/readme/hero.svg" width="100%" alt="servworx: a self-healing monitor for Docker services. It polls a URL, counts failed checks, restarts the linked containers and confirms the service is back up.">
 </p>
 
----
+<p align="center">
+  <a href="https://github.com/arumes31/servworx/actions/workflows/docker-publish.yml"><img src="https://github.com/arumes31/servworx/actions/workflows/docker-publish.yml/badge.svg" alt="Build and Publish Docker Image"></a>
+  <a href="https://github.com/arumes31/servworx/actions/workflows/security-scan.yml"><img src="https://github.com/arumes31/servworx/actions/workflows/security-scan.yml/badge.svg" alt="Daily Security Scan"></a>
+  <img src="https://img.shields.io/badge/Go-1.27.4+-00ADD8.svg?style=flat-square&logo=go&logoColor=white" alt="Go 1.27.4+">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square" alt="License: MIT"></a>
+  <img src="https://img.shields.io/github/last-commit/arumes31/servworx?style=flat-square&color=orange" alt="Last commit">
+</p>
 
-[Key Features](#-key-features) • [How it Works](#%EF%B8%8F-how-it-works) • [Getting Started](#-getting-started) • [Configuration Guide](#-configuration-guide) • [Security Best Practices](#%EF%B8%8F-security-best-practices) • [Deployment](#-deployment) • [License](#-license)
+<p align="center">
+  <a href="#-quick-start">Quick start</a> •
+  <a href="#-key-features">Features</a> •
+  <a href="#%EF%B8%8F-how-it-works">How it works</a> •
+  <a href="#-configuration-guide">Configuration</a> •
+  <a href="#-notification-setup">Notifications</a> •
+  <a href="#%EF%B8%8F-security-best-practices">Security</a>
+</p>
 
-</div>
+**servworx** watches the HTTP/HTTPS endpoints of your self-hosted services. When one keeps failing, it restarts the Docker containers behind it through the Docker Engine API, then waits out a grace period so a slow boot does not trigger a restart loop. You manage everything from a small web dashboard with live container logs, and get alerts through Webhook, Teams, Telegram, email, Discord, Gotify or Pushover.
 
-**servworx** is a lightweight, web-based service monitoring and self-healing auto-restart tool for Docker containers. Written in Go, it continuously tracks the availability of specified website URLs or API endpoints. If a service becomes unresponsive or returns error codes, `servworx` acts as an automated operator—automatically restarting the associated Docker containers after a configurable number of retries. 
+It is a single Go binary in a small Alpine image, built for homelabs and small production setups.
 
-Designed for high reliability in homelabs and small production setups, `servworx` features a premium, responsive dashboard for live log inspection, state control, and detailed monitoring statistics.
+## ⚡ Quick start
 
----
+```bash
+mkdir servworx && cd servworx
+curl -fsSLO https://raw.githubusercontent.com/arumes31/servworx/main/docker-compose.ghcr.example.yaml
+docker compose -f docker-compose.ghcr.example.yaml up -d
+cat config/initial_admin_password
+```
+
+Then sign in as `admin` through a TLS reverse proxy pointing at port `7676` (login is only accepted over HTTPS). Details in [Getting Started](#-getting-started).
 
 ## 📸 Dashboards
 
@@ -91,7 +97,7 @@ flowchart TD
 
 *   [Docker](https://docs.docker.com/get-docker/) installed and running.
 *   [Docker Compose](https://docs.docker.com/compose/install/) installed.
-*   [Go](https://golang.org/) 1.26.10+ (if compiling locally; container build uses Go 1.27.3).
+*   [Go](https://go.dev/) 1.27.4+ (only if compiling locally).
 
 ### Installation & Setup
 
@@ -332,15 +338,16 @@ Since `servworx` communicates directly with the Docker Engine to perform self-he
 │   └── servworx/
 │       └── main.go               # Web server and monitor entry point
 ├── internal/                     # Private Go packages
-│   ├── auth/                     # Session and security handling
-│   ├── config/                   # Read, write, and load configurations
+│   ├── auth/                     # Sessions and credential generation
+│   ├── config/                   # Config load/save, validation, first-start init
 │   ├── handlers/                 # HTTP controller logic split by domain
 │   │   ├── api_handlers.go       # JSON/SSE endpoints
 │   │   ├── web_handlers.go       # HTML page handlers
 │   │   ├── helpers.go            # UI formatting and logic helpers
 │   │   ├── middleware.go         # Authentication gate
+│   │   ├── security.go           # Origin checks, login throttling, trusted proxies
 │   │   └── routes.go             # Central router registration
-│   └── monitor/                  # Polling engine and Docker restart worker
+│   └── monitor/                  # Polling engine, Docker restarts, notifications
 ├── templates/                    # Go HTML layout templates
 │   ├── change_password.html      # Authentication profile page
 │   ├── config.html               # Main live monitoring dashboard
@@ -348,7 +355,9 @@ Since `servworx` communicates directly with the Docker Engine to perform self-he
 ├── static/                       # Static assets (logo, icons, etc.)
 │   └── logo.svg
 ├── Dockerfile                    # Multi-stage optimized Docker build instructions
-├── docker-compose.yaml           # Local container orchestration file
+├── docker-compose.yaml           # Local build and run
+├── docker-compose.ghcr.example.yaml # Run the pre-built GHCR image
+├── assets/readme/                # README artwork
 ├── LICENSE                       # MIT License file
 ├── go.mod                        # Go module file
 └── README.md                     # Modern project overview (this file)
