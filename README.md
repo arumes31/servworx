@@ -29,7 +29,7 @@ It is a single Go binary in a small Alpine image, built for homelabs and small p
 mkdir servworx && cd servworx
 curl -fsSLO https://raw.githubusercontent.com/arumes31/servworx/main/docker-compose.ghcr.example.yaml
 docker compose -f docker-compose.ghcr.example.yaml up -d
-cat config/initial_admin_password
+until [ -f config/initial_admin_password ]; do sleep 1; done; cat config/initial_admin_password
 ```
 
 Then sign in as `admin` through a TLS reverse proxy pointing at port `7676` (login is only accepted over HTTPS). Details in [Getting Started](#-getting-started).
