@@ -81,6 +81,7 @@ func TestConfigPersistence(t *testing.T) {
 			{
 				Name:                "Service1",
 				WebsiteURL:          "http://localhost:8080",
+				Interval:            DefaultIntervalSeconds,
 				Retries:             3,
 				GracePeriod:         60,
 				AcceptedStatusCodes: []int{200}, // explicitly set to match LoadConfig defaults

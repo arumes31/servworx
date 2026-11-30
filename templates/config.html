@@ -873,10 +873,14 @@
                 const url = `/${endpoint}/${index}`;
                 fetch(url, {
                     method: 'POST',
-                    headers: { 'X-Requested-With': 'XMLHttpRequest' }
+                    headers: { 'X-Requested-With': 'XMLHttpRequest' },
+                    // Lets the server refuse if the list changed since this page was rendered.
+                    body: new URLSearchParams({ original_name: name })
                 })
                     .then(res => {
-                        if (res.redirected || res.ok) {
+                        if (res.status === 409) {
+                            showToast("The service list changed. Please reload the page.", "error");
+                        } else if (res.redirected || res.ok) {
                             showToast(action.replace(/_/g, ' ') + ' initiated');
                             fetchStatus();
                         } else { showToast("Failed to initiate action", "error"); }

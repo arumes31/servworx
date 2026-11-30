@@ -183,7 +183,7 @@ func restartContainers(containerNames, serviceName string) int64 {
 			}
 		}
 	}
-	dockerRestart(containerNames, "System")
+	_, _ = dockerRestart(containerNames, "System")
 
 	lastRestart := time.Now().Unix()
 	_ = config.UpdateStatus(func(s *config.Status) {
@@ -199,9 +199,10 @@ func restartContainers(containerNames, serviceName string) int64 {
 }
 
 // dockerRestart runs "docker restart" for each valid container name in the
-// comma-separated list and reports whether every restart succeeded.
-func dockerRestart(containerNames, user string) bool {
-	ok := true
+// comma-separated list. It returns how many containers were restarted and
+// whether every restart succeeded.
+func dockerRestart(containerNames, user string) (restarted int, ok bool) {
+	ok = true
 	for _, c := range strings.Split(containerNames, ",") {
 		c = strings.TrimSpace(c)
 		if c == "" {
@@ -222,18 +223,22 @@ func dockerRestart(containerNames, user string) bool {
 			LogAction(user, fmt.Sprintf("Error restarting container %s: %v", c, err), "error")
 			ok = false
 		} else {
+			restarted++
 			fmt.Printf("Completed 'docker restart %s'\n", c)
 		}
 		cancel()
 	}
-	return ok
+	return restarted, ok
 }
 
 // ManualRestart restarts the containers of svc on behalf of user. It records
 // the restart time like an automatic restart, so the grace period also
 // protects a manually restarted service from an immediate automatic restart.
 func ManualRestart(svc config.ServiceConfig, user string) {
-	if !dockerRestart(svc.ContainerNames, user) {
+	// Record the time once any container restarted, so a partly failed restart
+	// still gets its grace period. An empty, valid list counts as a restart.
+	restarted, ok := dockerRestart(svc.ContainerNames, user)
+	if restarted == 0 && !ok {
 		return
 	}
 	writeLastRestart(svc.Name, time.Now().Unix())
@@ -245,6 +250,10 @@ func ManualRestart(svc config.ServiceConfig, user string) {
 			}
 		}
 	})
+	if !ok {
+		LogAction(user, fmt.Sprintf("Forced restart for service %s: some containers failed to restart", svc.Name), "error")
+		return
+	}
 	LogAction(user, fmt.Sprintf("Forced restart for service: %s", svc.Name), "user")
 }
 

@@ -222,11 +222,24 @@ func HandleConfigGET(w http.ResponseWriter, r *http.Request) {
 // different service that now sits at the same index.
 func targetServiceName(w http.ResponseWriter, r *http.Request, idx int, cfg *config.Config) (string, bool) {
 	name := cfg.Services[idx].Name
-	if orig := r.FormValue("original_name"); orig != "" && orig != name {
+	if isStaleForm(r, name) {
 		renderConfigWithError(w, "The service list changed in the meantime. Please reload the page and try again.")
 		return "", false
 	}
 	return name, true
+}
+
+// isStaleForm reports whether the request was made for a different service
+// than the one now at its index (original_name is sent by the dashboard).
+func isStaleForm(r *http.Request, name string) bool {
+	orig := r.FormValue("original_name")
+	return orig != "" && orig != name
+}
+
+// errStaleList answers an action request from a page rendered before the
+// service list changed.
+func errStaleList(w http.ResponseWriter) {
+	http.Error(w, "The service list changed in the meantime. Please reload the page.", http.StatusConflict)
 }
 
 // serviceIndex returns the index of the service called name, or -1.
@@ -452,6 +465,11 @@ func HandleForceRestartPOST(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if isStaleForm(r, cfg.Services[idx].Name) {
+		errStaleList(w)
+		return
+	}
+
 	go monitor.ManualRestart(cfg.Services[idx], username)
 
 	http.Redirect(w, r, "/config", http.StatusSeeOther)
@@ -477,6 +495,10 @@ func HandlePauseMonitoringPOST(w http.ResponseWriter, r *http.Request) {
 
 	var paused bool
 	name := cfg.Services[idx].Name
+	if isStaleForm(r, name) {
+		errStaleList(w)
+		return
+	}
 	_ = config.UpdateConfig(func(c *config.Config) {
 		if i := serviceIndex(c, name); i >= 0 {
 			c.Services[i].Paused = !c.Services[i].Paused

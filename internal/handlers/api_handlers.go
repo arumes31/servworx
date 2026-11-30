@@ -147,16 +147,21 @@ func HandleAPILogsStreamGET(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Read whole lines, so a line is never split across two events.
-	scanner := bufio.NewScanner(stdoutPipe)
-	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
-	for scanner.Scan() && ctx.Err() == nil {
-		if line := strings.ReplaceAll(scanner.Text(), "\r", ""); line != "" {
+	// Read line by line, so normal lines are never split across two events.
+	// ReadLine returns lines longer than the 64 KiB buffer in pieces, which
+	// keeps memory bounded without stopping the stream.
+	reader := bufio.NewReaderSize(stdoutPipe, 64*1024)
+	for ctx.Err() == nil {
+		chunk, _, err := reader.ReadLine()
+		if line := strings.ReplaceAll(string(chunk), "\r", ""); line != "" {
 			_, _ = fmt.Fprintf(w, "data: %s\n\n", line)
 			flusher.Flush()
 		}
+		if err != nil {
+			break
+		}
 	}
-	cancel() // stop docker logs if the scanner ended early (e.g. a line over 1 MiB)
+	cancel()
 	_ = cmd.Wait()
 }
 

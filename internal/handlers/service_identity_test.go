@@ -98,3 +98,22 @@ func TestHandleDeleteService_StaleIndexRejected(t *testing.T) {
 		t.Errorf("stale delete removed a different service: %+v", cfg.Services)
 	}
 }
+
+func TestHandlePauseMonitoringPOST_StaleIndexRejected(t *testing.T) {
+	cleanup := setupTestConfig(t)
+	defer cleanup()
+	initTestTemplates(t)
+
+	body := url.Values{"original_name": {"deleted-service"}}.Encode()
+	req := makeAuthenticatedRequest(t, "POST", "/pause_monitoring/0", body, "admin")
+	req.SetPathValue("index", "0")
+	rr := httptest.NewRecorder()
+	HandlePauseMonitoringPOST(rr, req)
+
+	if rr.Code != http.StatusConflict {
+		t.Errorf("expected 409 for a stale pause request, got %d", rr.Code)
+	}
+	if cfg, _ := config.LoadConfig(); cfg.Services[0].Paused {
+		t.Error("stale request paused a different service")
+	}
+}
