@@ -117,3 +117,15 @@ func TestHandlePauseMonitoringPOST_StaleIndexRejected(t *testing.T) {
 		t.Error("stale request paused a different service")
 	}
 }
+
+func TestSplitIncompleteRune(t *testing.T) {
+	euro := []byte("€") // 3 bytes
+	complete, rest := splitIncompleteRune(append([]byte("ab"), euro[:2]...))
+	if string(complete) != "ab" || string(append(rest, euro[2])) != "€" {
+		t.Fatalf("got %q / %q", complete, rest)
+	}
+	complete, rest = splitIncompleteRune([]byte("ab€"))
+	if string(complete) != "ab€" || rest != nil {
+		t.Fatalf("complete text was split: %q / %q", complete, rest)
+	}
+}

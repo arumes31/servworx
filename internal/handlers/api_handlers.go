@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/arumes31/servworx/internal/auth"
 	"github.com/arumes31/servworx/internal/config"
@@ -151,8 +152,14 @@ func HandleAPILogsStreamGET(w http.ResponseWriter, r *http.Request) {
 	// ReadLine returns lines longer than the 64 KiB buffer in pieces, which
 	// keeps memory bounded without stopping the stream.
 	reader := bufio.NewReaderSize(stdoutPipe, 64*1024)
+	var carry []byte // incomplete UTF-8 sequence held back from the previous piece
 	for ctx.Err() == nil {
-		chunk, _, err := reader.ReadLine()
+		chunk, isPrefix, err := reader.ReadLine()
+		chunk = append(carry, chunk...)
+		carry = nil
+		if isPrefix {
+			chunk, carry = splitIncompleteRune(chunk)
+		}
 		if line := strings.ReplaceAll(string(chunk), "\r", ""); line != "" {
 			_, _ = fmt.Fprintf(w, "data: %s\n\n", line)
 			flusher.Flush()
@@ -262,4 +269,18 @@ func HandleAPISnoozePOST(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = fmt.Fprintf(w, `{"success": true, "message": %q}`, action)
+}
+
+// splitIncompleteRune splits off a UTF-8 sequence cut short at the end of b,
+// so a long log line sent in pieces never splits a character across events.
+func splitIncompleteRune(b []byte) (complete, rest []byte) {
+	for i := 1; i <= utf8.UTFMax && i <= len(b); i++ {
+		if utf8.RuneStart(b[len(b)-i]) {
+			if !utf8.FullRune(b[len(b)-i:]) {
+				return b[:len(b)-i], append([]byte(nil), b[len(b)-i:]...)
+			}
+			break
+		}
+	}
+	return b, nil
 }
