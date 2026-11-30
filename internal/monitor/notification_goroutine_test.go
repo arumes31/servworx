@@ -239,8 +239,11 @@ func TestSendNotificationPushoverFails(t *testing.T) {
 		Name:           "FailPushoverSvc",
 		EnablePushover: true,
 	}
-	SendNotification(svc, "Down", "pushover fail test")
-	time.Sleep(300 * time.Millisecond)
+	// Called directly (not via the async SendNotification) so the client swap
+	// above cannot race with a goroutine still using it.
+	if err := sendPushover(svc, "Down", "pushover fail test"); err == nil {
+		t.Error("expected an error for a 400 response")
+	}
 }
 
 // TestSendNotificationWebhookSuccess covers the webhook success logging path

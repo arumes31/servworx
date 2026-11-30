@@ -138,13 +138,13 @@ func clientIP(r *http.Request) string {
 	return remote.String()
 }
 
-// securityHeaders adds basic hardening headers to every response. The pages use
-// inline scripts and styles, so the CSP only restricts framing, plugins, the
-// base URL and form targets.
+// securityHeaders adds basic hardening headers to every response. The CSP only
+// allows resources from servworx itself (no third-party scripts, styles or
+// fonts); inline scripts and styles stay allowed because the pages use them.
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'")
+		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")

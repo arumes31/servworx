@@ -123,6 +123,10 @@ func TestSendTelegram(t *testing.T) {
 	if !strings.Contains(receivedPayload["text"].(string), "TelegramService") {
 		t.Errorf("expected payload text to contain TelegramService, got %v", receivedPayload["text"])
 	}
+	// Plain text: Markdown would make Telegram reject names like "my_app".
+	if _, ok := receivedPayload["parse_mode"]; ok {
+		t.Errorf("expected no parse_mode, got %v", receivedPayload["parse_mode"])
+	}
 }
 
 func TestSendTelegramMissingConfig(t *testing.T) {

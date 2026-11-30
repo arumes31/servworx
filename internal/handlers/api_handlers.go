@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -79,7 +80,11 @@ func HandleAPILogsStreamGET(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cfg, _ := config.LoadConfig()
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		http.Error(w, "System error loading config", http.StatusInternalServerError)
+		return
+	}
 	if idx < 0 || idx >= len(cfg.Services) {
 		http.Error(w, "Invalid service index", http.StatusBadRequest)
 		return
@@ -142,25 +147,16 @@ func HandleAPILogsStreamGET(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	buf := make([]byte, 1024)
-	for {
-		n, err := stdoutPipe.Read(buf)
-		if ctx.Err() != nil {
-			break
-		}
-		if n > 0 {
-			lines := strings.Split(string(buf[:n]), "\n")
-			for _, line := range lines {
-				if line != "" {
-					_, _ = fmt.Fprintf(w, "data: %s\n\n", strings.ReplaceAll(line, "\r", ""))
-				}
-			}
+	// Read whole lines, so a line is never split across two events.
+	scanner := bufio.NewScanner(stdoutPipe)
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	for scanner.Scan() && ctx.Err() == nil {
+		if line := strings.ReplaceAll(scanner.Text(), "\r", ""); line != "" {
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", line)
 			flusher.Flush()
 		}
-		if err != nil {
-			break
-		}
 	}
+	cancel() // stop docker logs if the scanner ended early (e.g. a line over 1 MiB)
 	_ = cmd.Wait()
 }
 
@@ -255,8 +251,9 @@ func HandleAPISnoozePOST(w http.ResponseWriter, r *http.Request) {
 	if snoozeUntil == 0 {
 		action = "Alerts unsnoozed"
 	}
+	// No monitor restart: alerts read the saved config each time, and a restart
+	// would reset the failure count of every service.
 	monitor.LogAction(username, fmt.Sprintf("%s for service %s", action, svcName), "user")
-	monitor.RestartMonitoring()
 
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = fmt.Fprintf(w, `{"success": true, "message": %q}`, action)
