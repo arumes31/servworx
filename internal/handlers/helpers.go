@@ -48,6 +48,21 @@ func checkPassword(password, storedHash string) bool {
 	return false
 }
 
+// defaultPasswordCache remembers, per stored hash, whether it is the legacy
+// default "changeme". requireAuth asks on every admin request (including the
+// 5-second status poll), and a bcrypt comparison costs ~50-100 ms of CPU.
+var defaultPasswordCache sync.Map
+
+// isDefaultPassword reports whether storedHash is the hash of "changeme".
+func isDefaultPassword(storedHash string) bool {
+	if v, ok := defaultPasswordCache.Load(storedHash); ok {
+		return v.(bool)
+	}
+	isDefault := checkPassword("changeme", storedHash)
+	defaultPasswordCache.Store(storedHash, isDefault)
+	return isDefault
+}
+
 // dummyPasswordHash is compared against when a login names an unknown user, so
 // the response time does not reveal which usernames exist.
 var dummyPasswordHash = sync.OnceValue(func() string {

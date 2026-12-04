@@ -183,29 +183,7 @@ func restartContainers(containerNames, serviceName string) int64 {
 			}
 		}
 	}
-	containers := strings.Split(containerNames, ",")
-	for _, c := range containers {
-		c = strings.TrimSpace(c)
-		if c == "" {
-			continue
-		}
-		if !config.IsValidContainerName(c) {
-			fmt.Printf("Invalid container name blocked from restart: %s\n", c)
-			LogAction("System", fmt.Sprintf("Invalid container name blocked from restart: %s", c), "error")
-			continue
-		}
-		fmt.Printf("Executing 'docker restart %s'\n", c)
-
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		// #nosec G204
-		cmd := exec.CommandContext(ctx, "docker", "restart", "--", c)
-		if err := cmd.Run(); err != nil {
-			fmt.Printf("Error restarting %s: %s\n", c, SanitizeLogField(err.Error()))
-		} else {
-			fmt.Printf("Completed 'docker restart %s'\n", c)
-		}
-		cancel()
-	}
+	_, _ = dockerRestart(containerNames, "System")
 
 	lastRestart := time.Now().Unix()
 	_ = config.UpdateStatus(func(s *config.Status) {
@@ -218,6 +196,65 @@ func restartContainers(containerNames, serviceName string) int64 {
 		}
 	})
 	return lastRestart
+}
+
+// dockerRestart runs "docker restart" for each valid container name in the
+// comma-separated list. It returns how many containers were restarted and
+// whether every restart succeeded.
+func dockerRestart(containerNames, user string) (restarted int, ok bool) {
+	ok = true
+	for _, c := range strings.Split(containerNames, ",") {
+		c = strings.TrimSpace(c)
+		if c == "" {
+			continue
+		}
+		if !config.IsValidContainerName(c) {
+			LogAction(user, fmt.Sprintf("Invalid container name blocked from restart: %s", c), "error")
+			ok = false
+			continue
+		}
+		fmt.Printf("Executing 'docker restart %s'\n", c)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		// The "--" separator keeps the validated name from being parsed as a flag.
+		// #nosec G204 -- validated, non-flag argument passed after "--"
+		cmd := exec.CommandContext(ctx, "docker", "restart", "--", c)
+		if err := cmd.Run(); err != nil {
+			LogAction(user, fmt.Sprintf("Error restarting container %s: %v", c, err), "error")
+			ok = false
+		} else {
+			restarted++
+			fmt.Printf("Completed 'docker restart %s'\n", c)
+		}
+		cancel()
+	}
+	return restarted, ok
+}
+
+// ManualRestart restarts the containers of svc on behalf of user. It records
+// the restart time like an automatic restart, so the grace period also
+// protects a manually restarted service from an immediate automatic restart.
+func ManualRestart(svc config.ServiceConfig, user string) {
+	// Record the time once any container restarted, so a partly failed restart
+	// still gets its grace period. An empty, valid list counts as a restart.
+	restarted, ok := dockerRestart(svc.ContainerNames, user)
+	if restarted == 0 && !ok {
+		return
+	}
+	writeLastRestart(svc.Name, time.Now().Unix())
+	nowStr := time.Now().Format("2006-01-02 15:04:05")
+	_ = config.UpdateStatus(func(s *config.Status) {
+		for i := range s.Services {
+			if s.Services[i].Name == svc.Name {
+				s.Services[i].LastFailure = &nowStr
+			}
+		}
+	})
+	if !ok {
+		LogAction(user, fmt.Sprintf("Forced restart for service %s: some containers failed to restart", svc.Name), "error")
+		return
+	}
+	LogAction(user, fmt.Sprintf("Forced restart for service: %s", svc.Name), "user")
 }
 
 func getRestartFilename(name string) string {
@@ -265,7 +302,8 @@ func updateServiceStatus(serviceName, status string) {
 					nowStr := time.Now().Format("2006-01-02 15:04:05")
 					var transitionMsg string
 					var shouldSend bool
-					if status == "Down" && (oldStatusStr == "Up" || oldStatusStr == "Unknown") {
+					// Any change into Down counts, including Paused -> Down after a resume.
+					if status == "Down" {
 						s.Services[i].DownSince = &nowStr
 						s.Services[i].UpSince = nil
 						s.Services[i].LastFailure = &nowStr
@@ -287,14 +325,18 @@ func updateServiceStatus(serviceName, status string) {
 						s.Services[i].LastAlertTime = &nowUnix
 						s.Services[i].AlertCount = 1
 
-					} else if status == "Up" && (oldStatusStr == "Down" || oldStatusStr == "Unknown") {
+					} else if status == "Up" {
 						s.Services[i].UpSince = &nowStr
 						s.Services[i].DownSince = nil
 						LogAction("System", fmt.Sprintf("Updated up_since for %s to %s", serviceName, nowStr), "system")
-						transitionMsg = fmt.Sprintf("Service %s recovered and is now Up.", serviceName)
+
+						// Only a real recovery alerts; resuming a healthy paused service does not.
+						if oldStatusStr == "Down" || oldStatusStr == "Unknown" {
+							transitionMsg = fmt.Sprintf("Service %s recovered and is now Up.", serviceName)
+						}
 
 						// Retrieve config to check recovery alerting rules
-						if cfg, err := config.LoadConfig(); err == nil {
+						if cfg, err := config.LoadConfig(); transitionMsg != "" && err == nil {
 							for _, svc := range cfg.Services {
 								if svc.Name == serviceName {
 									shouldSend = svc.AlertOnRecovery
@@ -441,8 +483,6 @@ func calculateGracePeriod(gracePeriod int, lastRestart int64) (bool, int64) {
 }
 
 func runMonitoringCycle(currentSvc *config.ServiceConfig, lastRestart int64) (int64, bool) {
-	restartAllowed, remainingGrace := calculateGracePeriod(currentSvc.GracePeriod, lastRestart)
-
 	updateServiceStatus(currentSvc.Name, "Checking")
 
 	success, stopped := checkWithRetries(currentSvc)
@@ -451,6 +491,10 @@ func runMonitoringCycle(currentSvc *config.ServiceConfig, lastRestart int64) (in
 	}
 
 	if !success {
+		// Decide after the retries, and include manual restarts recorded on disk
+		// meanwhile, so a container restarted by hand gets its grace period.
+		lastRestart = max(lastRestart, readLastRestart(currentSvc.Name))
+		restartAllowed, remainingGrace := calculateGracePeriod(currentSvc.GracePeriod, lastRestart)
 		lastRestart = handleServiceFailure(currentSvc, restartAllowed, remainingGrace, lastRestart)
 	}
 	return lastRestart, false
@@ -495,7 +539,17 @@ func monitorService(svc config.ServiceConfig) {
 	}
 }
 
+// lifecycleMu serialises StartMonitoring/StopMonitoring, so two requests that
+// restart monitoring at once cannot close stopChan twice or race on it.
+var lifecycleMu sync.Mutex
+
 func StartMonitoring() {
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
+	startMonitoringLocked()
+}
+
+func startMonitoringLocked() {
 	cfg, err := config.LoadConfig()
 	if err != nil {
 		log.Printf("Failed to load config for monitoring: %v", err)
@@ -541,6 +595,12 @@ func StartMonitoring() {
 }
 
 func StopMonitoring() {
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
+	stopMonitoringLocked()
+}
+
+func stopMonitoringLocked() {
 	close(stopChan) // broadcast stop to all goroutines
 	wg.Wait()
 	LogAction("System", "Monitoring threads stopped", "system")
@@ -549,6 +609,8 @@ func StopMonitoring() {
 }
 
 func RestartMonitoring() {
-	StopMonitoring()
-	StartMonitoring()
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
+	stopMonitoringLocked()
+	startMonitoringLocked()
 }

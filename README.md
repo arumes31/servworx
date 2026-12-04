@@ -205,7 +205,7 @@ Below is an example of an operational configuration file:
 | `website_url` | `string` | *Required* | The full HTTP/HTTPS URL of the target endpoint to monitor (only `http://` and `https://` are accepted). |
 | `container_names` | `string` | *Required* | Comma-separated list of Docker container names to restart on failure. |
 | `retries` | `int` | `15` | Number of consecutive failed polling attempts allowed before trigger. |
-| `interval` | `int` | `120` | Polling frequency in seconds between health checks. |
+| `interval` | `int` | `60` (`120` for services added in the UI) | Polling frequency in seconds between health checks. |
 | `grace_period` | `int` | `3600` | Prevention window (in seconds) post-restart to let the service fully boot up before triggering another restart. |
 | `accepted_status_codes` | `array` | `[200]` | List of HTTP status codes considered healthy and operational. |
 | `paused` | `bool` | `false` | Set to `true` to temporarily disable polling and auto-restarting for this service. |
@@ -265,7 +265,7 @@ Dispatches rich, colored Office 365 Connector cards to Microsoft Teams or compat
 * **Features**: Displays automatic color-coding (vibrant red for downtime, green for recovery) and custom emojis to display event urgency along with metadata on restarted containers.
 
 #### 3. Telegram Bot (`enable_telegram`)
-Sends beautifully formatted Markdown alerts directly to a specified personal chat, group, or channel.
+Sends plain-text alerts directly to a specified personal chat, group, or channel.
 * **Environment Variables**:
   * `NOTIFICATION_TELEGRAM_TOKEN`: The API token obtained from [@BotFather](https://t.me/BotFather).
   * `NOTIFICATION_TELEGRAM_CHAT_ID`: The unique target chat or channel ID.
@@ -352,8 +352,11 @@ Since `servworx` communicates directly with the Docker Engine to perform self-he
 │   ├── change_password.html      # Authentication profile page
 │   ├── config.html               # Main live monitoring dashboard
 │   └── login.html                # Web portal login screen
-├── static/                       # Static assets (logo, icons, etc.)
-│   └── logo.svg
+├── static/                       # Static assets served at /static
+│   ├── logo.svg                  # Logo and favicon
+│   ├── css/                      # Compiled login page CSS and font faces
+│   └── fonts/                    # Self-hosted web fonts
+├── web/                          # Tailwind source for static/css/login.css (see web/README.md)
 ├── Dockerfile                    # Multi-stage optimized Docker build instructions
 ├── docker-compose.yaml           # Local build and run
 ├── docker-compose.ghcr.example.yaml # Run the pre-built GHCR image

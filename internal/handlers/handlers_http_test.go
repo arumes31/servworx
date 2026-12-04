@@ -14,6 +14,7 @@ import (
 
 	"github.com/arumes31/servworx/internal/auth"
 	"github.com/arumes31/servworx/internal/config"
+	"github.com/arumes31/servworx/internal/monitor"
 )
 
 // initTestTemplates sets up minimal HTML templates for handler tests that call ExecuteTemplate
@@ -85,6 +86,9 @@ func setupTestConfig(t *testing.T) (cleanup func()) {
 	})
 
 	return func() {
+		// Handlers start monitor goroutines; stop them before switching the
+		// config dir so they cannot race with the next test.
+		monitor.StopMonitoring()
 		config.SetConfigDir(originalDir)
 	}
 }
@@ -1170,6 +1174,7 @@ func TestHandleAPISnoozePOST_SnoozeDisable(t *testing.T) {
 
 func TestRegisterRoutes_FaviconRoute(t *testing.T) {
 	initTestTemplates(t)
+	t.Chdir("../..") // the favicon is served from static/logo.svg in the repo root
 	mux := http.NewServeMux()
 	RegisterRoutes(mux)
 
