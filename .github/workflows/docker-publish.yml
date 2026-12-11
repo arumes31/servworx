@@ -89,6 +89,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}
+          no-cache-filters: runtime
 
           provenance: mode=max
           sbom: true
@@ -109,7 +110,7 @@ jobs:
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Upload Trivy scan results to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@3ea37a44b6e4e6847c46edae209410d258d548d1 # v4
+        uses: github/codeql-action/upload-sarif@394261f58ca899c6084b9e4e4e20d50ca22a19f7 # v4
         if: github.event_name != 'pull_request' && (success() || failure())
         with:
           sarif_file: 'trivy-results.sarif'
