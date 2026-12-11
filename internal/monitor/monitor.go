@@ -278,7 +278,10 @@ func readLastRestart(name string) int64 {
 
 func writeLastRestart(name string, val int64) {
 	path := filepath.Join(config.ConfigDir, getRestartFilename(name))
-	_ = os.WriteFile(path, []byte(fmt.Sprintf("%d", val)), 0600)
+	if err := os.WriteFile(path, []byte(fmt.Sprintf("%d", val)), 0600); err != nil {
+		// Without the file the restart grace period is lost on the next start.
+		LogAction("System", fmt.Sprintf("Failed to save restart time for %s: %v", name, err), "error")
+	}
 }
 
 func updateServiceStatus(serviceName, status string) {

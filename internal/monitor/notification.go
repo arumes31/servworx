@@ -413,8 +413,13 @@ func sendGotify(svc config.ServiceConfig, status string, detail string) error {
 	// Header instead of ?token=, so the token stays out of URLs and proxy logs.
 	req.Header.Set("X-Gotify-Key", token)
 
+	// Go copies custom headers to redirect targets, so do not follow redirects:
+	// the token must not reach another host or a plain-HTTP URL.
+	client := *defaultHttpClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
 	// #nosec G704
-	resp, err := defaultHttpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return redactRequestError("gotify", err)
 	}

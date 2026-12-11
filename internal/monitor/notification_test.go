@@ -365,3 +365,21 @@ func TestHeaderSafe(t *testing.T) {
 		t.Errorf("headerSafe left CR/LF in %q", got)
 	}
 }
+
+func TestSendGotifyDoesNotFollowRedirects(t *testing.T) {
+	followed := false
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { followed = true }))
+	defer other.Close()
+	ts := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
+	defer ts.Close()
+
+	t.Setenv("NOTIFICATION_GOTIFY_URL", ts.URL)
+	t.Setenv("NOTIFICATION_GOTIFY_TOKEN", "mock-token")
+
+	if err := sendGotify(config.ServiceConfig{Name: "svc"}, "Down", "detail"); err == nil {
+		t.Error("a redirect must be reported as a failed delivery")
+	}
+	if followed {
+		t.Error("the request with the token followed the redirect")
+	}
+}

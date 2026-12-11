@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"html/template"
 	"net/http"
@@ -182,13 +183,29 @@ func parseIndex(w http.ResponseWriter, r *http.Request) (int, bool) {
 
 // Limits for submitted forms.
 const (
-	maxFormBytes     = 64 << 10 // request body of any form
+	maxFormBytes     = 64 << 10 // request body of any request, enforced in Protect
 	maxUsernameLen   = 128
 	maxURLLen        = 2048
 	maxContainersLen = 1024 // whole comma separated list
 	maxStatusCodes   = 20
 	quietHourLayout  = "15:04"
 )
+
+// parseForm parses the form of a request. It answers 413 if the body is over
+// the limit set in Protect and 400 if it is malformed, so a handler never acts
+// on a half-read form.
+func parseForm(w http.ResponseWriter, r *http.Request) bool {
+	err := r.ParseForm()
+	if err == nil {
+		return true
+	}
+	status := http.StatusBadRequest
+	if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
+		status = http.StatusRequestEntityTooLarge
+	}
+	http.Error(w, http.StatusText(status), status)
+	return false
+}
 
 // isValidQuietHour accepts an empty value or a zero-padded 24h "HH:MM" time,
 // the only form isQuietHours compares correctly.

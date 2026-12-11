@@ -841,7 +841,8 @@
                     window.location.reload();
                     return null;
                 }
-                throw new Error("Server Error");
+                // Plain-text errors (e.g. 409 for a stale form) are shown as they are.
+                return res.text().then(t => { throw new Error(t && t.length < 200 ? t.trim() : "Server Error"); });
             })
             .then(result => {
                 if (!result) return; // reloading
@@ -854,7 +855,7 @@
                     fetchStatus(); // trigger immediate refresh
                 }
             })
-            .catch(err => showToast("Network error: " + err, "error"))
+            .catch(err => showToast(err.message || "Network error", "error"))
             .finally(() => {
                 btn.classList.remove('loading');
                 if (btnSpan) btnSpan.textContent = originalText;

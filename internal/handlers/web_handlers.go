@@ -36,9 +36,7 @@ func HandleLoginGET(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleLoginPOST(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "Request too large", http.StatusRequestEntityTooLarge)
+	if !parseForm(w, r) {
 		return
 	}
 
@@ -52,13 +50,17 @@ func HandleLoginPOST(w http.ResponseWriter, r *http.Request) {
 
 	username := r.FormValue("username")
 	password := r.FormValue("password")
-	if len(username) > maxUsernameLen {
-		// Never a real account; cap it so it cannot bloat the throttling map or the log.
-		username = username[:maxUsernameLen]
-	}
 
 	ipKey := loginClientKey(clientIP(r))
 	now := time.Now()
+	if len(username) > maxUsernameLen {
+		// Never a real account. Count it against the client only, so it cannot
+		// bloat the per-user throttling map or the log.
+		ipLoginLimiter.fail(ipKey, now)
+		monitor.LogAction("System", fmt.Sprintf("Failed login attempt (over-long username, client %s)", ipKey), "error")
+		_ = templates.ExecuteTemplate(w, "login.html", map[string]string{"error": "Invalid credentials"})
+		return
+	}
 	if ipLoginLimiter.lockedFor(ipKey, now) > 0 || userLoginLimiter.lockedFor(username, now) > 0 {
 		monitor.LogAction(username, fmt.Sprintf("Login blocked: too many failed attempts (client %s)", ipKey), "error")
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -133,9 +135,7 @@ func HandleChangePasswordGET(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleChangePasswordPOST(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "Request too large", http.StatusRequestEntityTooLarge)
+	if !parseForm(w, r) {
 		return
 	}
 	username, _ := auth.GetSession(r)
@@ -237,7 +237,7 @@ func HandleConfigGET(w http.ResponseWriter, r *http.Request) {
 func targetServiceName(w http.ResponseWriter, r *http.Request, idx int, cfg *config.Config) (string, bool) {
 	name := cfg.Services[idx].Name
 	if isStaleForm(r, name) {
-		renderConfigWithError(w, "The service list changed in the meantime. Please reload the page and try again.")
+		errStaleList(w) // plain 409, which the dashboard shows as a toast
 		return "", false
 	}
 	return name, true
@@ -435,8 +435,9 @@ func handleUpdateService(w http.ResponseWriter, r *http.Request, username string
 }
 
 func HandleUpdateServicePOST(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
-	_ = r.ParseForm()
+	if !parseForm(w, r) {
+		return
+	}
 	username, _ := auth.GetSession(r)
 	idx, ok := parseIndex(w, r)
 	if !ok {
@@ -470,6 +471,9 @@ func HandleUpdateServicePOST(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleForceRestartPOST(w http.ResponseWriter, r *http.Request) {
+	if !parseForm(w, r) {
+		return
+	}
 	username, _ := auth.GetSession(r)
 	idx, ok := parseIndex(w, r)
 	if !ok {
@@ -498,6 +502,9 @@ func HandleForceRestartPOST(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandlePauseMonitoringPOST(w http.ResponseWriter, r *http.Request) {
+	if !parseForm(w, r) {
+		return
+	}
 	username, _ := auth.GetSession(r)
 	idx, ok := parseIndex(w, r)
 	if !ok {

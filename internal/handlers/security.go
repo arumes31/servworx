@@ -180,7 +180,12 @@ func securityHeaders(next http.Handler) http.Handler {
 // matches the Host, which blocks CSRF from other sites, including sibling
 // subdomains.
 func Protect(next http.Handler) http.Handler {
-	return securityHeaders(http.NewCrossOriginProtection().Handler(next))
+	limited := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Every form is small. Capping all bodies here means no handler can forget it.
+		r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
+		next.ServeHTTP(w, r)
+	})
+	return securityHeaders(http.NewCrossOriginProtection().Handler(limited))
 }
 
 // Login throttling settings.

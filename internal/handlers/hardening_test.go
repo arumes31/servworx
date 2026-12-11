@@ -39,6 +39,7 @@ func TestParseStatusCodesRejectsOutOfRange(t *testing.T) {
 }
 
 func TestSecurityHeaders(t *testing.T) {
+	withTrustedProxies(t, "loopback")
 	h := securityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 
 	page := httptest.NewRecorder()
@@ -63,5 +64,29 @@ func TestSecurityHeaders(t *testing.T) {
 	}
 	if static.Header().Get("Cache-Control") != "" {
 		t.Error("static assets should stay cacheable")
+	}
+}
+
+func TestProtectRejectsOversizedForms(t *testing.T) {
+	h := Protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if parseForm(w, r) {
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	post := func(body string) int {
+		req := httptest.NewRequest("POST", "/update_service/0?form_action=delete", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		return rr.Code
+	}
+	if code := post("a=" + strings.Repeat("b", maxFormBytes)); code != http.StatusRequestEntityTooLarge {
+		t.Errorf("oversized form: got %d, want 413", code)
+	}
+	if code := post("a=%zz"); code != http.StatusBadRequest {
+		t.Errorf("malformed form: got %d, want 400", code)
+	}
+	if code := post("a=b"); code != http.StatusNoContent {
+		t.Errorf("normal form: got %d, want 204", code)
 	}
 }
