@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://github.com/arumes31/servworx/actions/workflows/docker-publish.yml"><img src="https://github.com/arumes31/servworx/actions/workflows/docker-publish.yml/badge.svg" alt="Build and Publish Docker Image"></a>
   <a href="https://github.com/arumes31/servworx/actions/workflows/security-scan.yml"><img src="https://github.com/arumes31/servworx/actions/workflows/security-scan.yml/badge.svg" alt="Daily Security Scan"></a>
-  <img src="https://img.shields.io/badge/Go-1.27.4+-00ADD8.svg?style=flat-square&logo=go&logoColor=white" alt="Go 1.27.4+">
+  <img src="https://img.shields.io/badge/Go-1.27.5+-00ADD8.svg?style=flat-square&logo=go&logoColor=white" alt="Go 1.27.5+">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square" alt="License: MIT"></a>
   <img src="https://img.shields.io/github/last-commit/arumes31/servworx?style=flat-square&color=orange" alt="Last commit">
 </p>
@@ -14,9 +14,11 @@
   <a href="#-quick-start">Quick start</a> •
   <a href="#-key-features">Features</a> •
   <a href="#%EF%B8%8F-how-it-works">How it works</a> •
+  <a href="#-technology-stack">Stack</a> •
   <a href="#-configuration-guide">Configuration</a> •
   <a href="#-notification-setup">Notifications</a> •
-  <a href="#%EF%B8%8F-security-best-practices">Security</a>
+  <a href="#%EF%B8%8F-security-best-practices">Security</a> •
+  <a href="#-development-workflow">Development</a>
 </p>
 
 **servworx** watches the HTTP/HTTPS endpoints of your self-hosted services. When one keeps failing, it restarts the Docker containers behind it through the Docker Engine API, then waits out a grace period so a slow boot does not trigger a restart loop. You manage everything from a small web dashboard with live container logs, and get alerts through Webhook, Teams, Telegram, email, Discord, Gotify or Pushover.
@@ -51,7 +53,7 @@ Then sign in as `admin` through a TLS reverse proxy pointing at port `7676` (log
 *   **🩺 Automatic Container Restart**: Triggers graceful restarts of one or more specified Docker containers using the Docker Engine API when services remain down.
 *   **⚙️ In-App Dynamic Configuration**: Add, update, pause, resume, or delete monitored services dynamically through the secure web UI without restarting `servworx`.
 *   **⏳ Configurable Grace Periods**: Prevents infinite restart loops by letting containers warm up and stabilize after restarts.
-*   **🔒 Built-in User Authentication**: A secure admin portal with forced first-login password changes.
+*   **🔒 Built-in User Authentication**: bcrypt-hashed admin login over HTTPS only, with a random first-start password, login throttling and server-side sessions.
 *   **📜 Live Container Log Viewer**: Read the last few lines of Docker container logs directly from the dashboard to debug downtime instantly.
 *   **🔌 Self-Signed TLS Support**: Skip TLS verification per-service to monitor internal homelab services running with self-signed SSL/TLS certificates.
 *   **⚡ Forced Manual Restarts**: Manually trigger container restarts with a single click.
@@ -91,13 +93,51 @@ flowchart TD
 
 ---
 
+## 🧰 Technology Stack
+
+| Layer | Technology |
+| :--- | :--- |
+| Language | Go 1.27.5 (single static binary, `CGO_ENABLED=0`) |
+| HTTP | Go standard library `net/http` (`ServeMux` method routing, `CrossOriginProtection`), `html/template` |
+| Dependencies | `golang.org/x/crypto` v0.59.0 (bcrypt). Nothing else. |
+| Storage | JSON files in `/app/config` (`config.json`, `status.json`). No database. |
+| Container control | Docker CLI (`docker restart`, `docker logs`) against the Docker socket or a socket proxy |
+| Frontend | Server-rendered HTML with vanilla JavaScript. The login page uses a prebuilt Tailwind CSS 3 stylesheet and self-hosted fonts; no CDN or third-party script is loaded. |
+| Image | Multi-stage build on `golang:1.27.5-alpine3.24`, runtime on Alpine with `docker-cli` |
+| CI | GitHub Actions: golangci-lint, gosec, govulncheck, OSV-Scanner, Trivy, Gitleaks, dependency review, Dependabot |
+
+## 🏗️ Project Architecture
+
+One process runs two things: the web server and one monitor goroutine per service. They share state only through the `config` package, which guards the JSON files with locks and hands out copies.
+
+```mermaid
+flowchart LR
+    Browser -->|HTTPS| Proxy[TLS reverse proxy]
+    Proxy -->|HTTP :5000| H[handlers<br/>headers, CSRF check, auth]
+    H --> A[auth<br/>in-memory sessions]
+    H --> C[config<br/>config.json / status.json]
+    M[monitor<br/>one goroutine per service] --> C
+    M -->|HEAD/GET| Svc[(Monitored URLs)]
+    M -->|docker restart| D[(Docker Engine)]
+    H -->|docker logs| D
+    M --> N[Notifications<br/>Webhook, Teams, Telegram, SMTP,<br/>Discord, Gotify, Pushover]
+```
+
+*   **`cmd/servworx`** wires everything together and handles graceful shutdown.
+*   **`internal/handlers`** holds the routes, the security middleware (`Protect`), login throttling and all page/API handlers.
+*   **`internal/auth`** keeps sessions in memory. They end on logout, after 24 hours, on a password change and on restart.
+*   **`internal/config`** loads, validates and saves the JSON files.
+*   **`internal/monitor`** runs the health checks, restarts containers and sends alerts.
+
+---
+
 ## 🚀 Getting Started
 
 ### Prerequisites
 
 *   [Docker](https://docs.docker.com/get-docker/) installed and running.
 *   [Docker Compose](https://docs.docker.com/compose/install/) installed.
-*   [Go](https://go.dev/) 1.27.4+ (only if compiling locally).
+*   [Go](https://go.dev/) 1.27.5+ (only if compiling locally).
 
 ### Installation & Setup
 
@@ -114,7 +154,7 @@ flowchart TD
     This builds the secure Go application binary using a multi-stage Alpine build, embeds templates, and starts the container on port `7676`.
 
 3.  **Access the Web Interface**
-    Open your browser and head to: **`http://localhost:7676`**
+    servworx listens on **`http://localhost:7676`**. Point your TLS reverse proxy at that port and open the proxy's `https://` address.
 
     *   **Username**: `admin`
     *   **Initial Password**: generated randomly on first start and written to `./config/initial_admin_password` (inside the container: `/app/config/initial_admin_password`). The file is deleted once you change the password. To choose it yourself, set `ADMIN_PASSWORD` (at least 8 characters) before the first start. It is only used when `config.json` does not exist yet.
@@ -141,6 +181,8 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./config:/app/config
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
 ```
 
@@ -155,7 +197,7 @@ docker compose up -d
 
 `servworx` persists configurations under the host's `./config` directory, which mounts to `/app/config` inside the container:
 
-*   **`config.json`**: Stores encrypted user credentials and active service monitoring parameters.
+*   **`config.json`**: Stores the bcrypt password hashes and the monitored services. Written with mode `0600`. It holds no notification secrets; those stay in environment variables.
 *   **`status.json`**: Persists the real-time operational status (uptime/downtime durations, stability counters).
 
 ### Example `config.json` Structure
@@ -201,13 +243,13 @@ Below is an example of an operational configuration file:
 
 | Parameter | Type | Default | Description |
 | :--- | :---: | :---: | :--- |
-| `name` | `string` | *Required* | A unique label for the monitored service (letters, digits, `-` and `_` only). |
+| `name` | `string` | *Required* | A unique label for the monitored service (letters, digits, `-` and `_` only, at most 64 characters). |
 | `website_url` | `string` | *Required* | The full HTTP/HTTPS URL of the target endpoint to monitor (only `http://` and `https://` are accepted). |
 | `container_names` | `string` | *Required* | Comma-separated list of Docker container names to restart on failure. |
 | `retries` | `int` | `15` | Number of consecutive failed polling attempts allowed before trigger. |
-| `interval` | `int` | `120` | Polling frequency in seconds between health checks. |
+| `interval` | `int` | `60` (`120` for services added in the UI) | Polling frequency in seconds between health checks. |
 | `grace_period` | `int` | `3600` | Prevention window (in seconds) post-restart to let the service fully boot up before triggering another restart. |
-| `accepted_status_codes` | `array` | `[200]` | List of HTTP status codes considered healthy and operational. |
+| `accepted_status_codes` | `array` | `[200]` | List of HTTP status codes considered healthy and operational (100–599, at most 20). |
 | `paused` | `bool` | `false` | Set to `true` to temporarily disable polling and auto-restarting for this service. |
 | `insecure_skip_verify` | `bool` | `false` | Skip SSL certificate validation (useful for internal DNS or self-signed certs). |
 | `enable_webhook` | `bool` | `false` | Set to `true` to enable Generic Webhook notification alerts for this service. |
@@ -265,7 +307,7 @@ Dispatches rich, colored Office 365 Connector cards to Microsoft Teams or compat
 * **Features**: Displays automatic color-coding (vibrant red for downtime, green for recovery) and custom emojis to display event urgency along with metadata on restarted containers.
 
 #### 3. Telegram Bot (`enable_telegram`)
-Sends beautifully formatted Markdown alerts directly to a specified personal chat, group, or channel.
+Sends plain-text alerts directly to a specified personal chat, group, or channel.
 * **Environment Variables**:
   * `NOTIFICATION_TELEGRAM_TOKEN`: The API token obtained from [@BotFather](https://t.me/BotFather).
   * `NOTIFICATION_TELEGRAM_CHAT_ID`: The unique target chat or channel ID.
@@ -290,7 +332,7 @@ Sends rich embed webhook messages directly to a designated Discord channel.
 Pushes real-time alerts to a self-hosted Gotify notification server.
 * **Environment Variables**:
   * `NOTIFICATION_GOTIFY_URL`: Base URL of your Gotify instance (e.g., `https://gotify.example.local`).
-  * `NOTIFICATION_GOTIFY_TOKEN`: Application token generated in Gotify.
+  * `NOTIFICATION_GOTIFY_TOKEN`: Application token generated in Gotify. It is sent in the `X-Gotify-Key` header, never in the URL.
 
 #### 7. Pushover (`enable_pushover`)
 Delivers push notifications to Android, iOS, and desktop devices via Pushover.
@@ -327,10 +369,34 @@ Since `servworx` communicates directly with the Docker Engine to perform self-he
 4.  **Least Privilege Docker Sock (Recommended)**: The container runs as root with full access to the Docker API, so a compromise of servworx means control of the Docker host. To limit this, run a Docker socket proxy (e.g. `tecnativa/docker-socket-proxy` with `CONTAINERS=1` and `POST=1`, ideally restricted further to container restart and logs), drop the `/var/run/docker.sock` mount and point servworx at the proxy with `DOCKER_HOST=tcp://docker-socket-proxy:2375`.
 5.  **Health Checks Can Reach Internal Hosts**: `website_url` may point at any host the container can reach, including internal services. Only give servworx accounts to people you trust with that network access.
 6.  **Pin the Image Version**: Instead of `:latest`, pin a specific image tag (e.g. `ghcr.io/arumes31/servworx:sha-<commit>`) or digest and update it deliberately.
+7.  **Keep `no-new-privileges`**: The example compose files set `security_opt: no-new-privileges:true`. Keep it in your own compose file.
+
+### What servworx enforces itself
+
+| Area | Protection |
+| :--- | :--- |
+| Config files | `config.json` and `status.json` are written atomically (temp file + rename) with mode `0600` |
+| Passwords | bcrypt hashes, at least 8 characters, random first-start password, no default credentials |
+| Sessions | 256-bit random ID in a `Secure`, `HttpOnly`, `SameSite=Strict` cookie. Valid for 24 hours, revoked on logout and on password change |
+| Brute force | Failed logins are throttled per client (IPv6 clients per /64) and per username. Guessing the current password on the change-password page is throttled the same way |
+| CSRF | State-changing requests must be same-origin (`Sec-Fetch-Site` / `Origin`) |
+| Browser headers | `Content-Security-Policy` limited to servworx's own origin, `X-Frame-Options: DENY`, `X-Content-Type-Options`, `Referrer-Policy`, `Cross-Origin-Opener-Policy`, `Permissions-Policy`, `Strict-Transport-Security` on HTTPS, and `Cache-Control: no-store` on pages and API responses |
+| Third parties | No CDN, analytics or remote fonts. Every script, stylesheet and font is served by servworx |
+| Input | Server-side validation of every form field (names, URLs, container names, numeric ranges, status codes, quiet hours), form bodies capped at 64 KB, container names passed to Docker after `--` |
+| Logs | Control characters are escaped, credentials in notification URLs are redacted, passwords are never logged |
+
+### Known limits
+
+*   The pages use inline scripts and styles, so the CSP still allows `'unsafe-inline'`. All dynamic values are escaped by `html/template` or written with `textContent`.
+*   There is one role: every account is a full administrator. There is no multi-factor authentication; add it at the reverse proxy if you need it.
+*   The per-username login lockout means someone who can reach the login page can keep the `admin` account locked for up to 30 minutes at a time. Restrict network access as described above.
+*   Sessions live in memory, so a restart signs everyone out.
+*   SMTP uses STARTTLS when the server offers it. Use a mail server that requires it.
+*   servworx stores no personal data beyond usernames and password hashes. Client IP addresses appear in the container log for failed logins.
 
 ---
 
-## 🏛️ Directory Layout
+## 🏛️ Project Structure
 
 ```
 .
@@ -352,8 +418,11 @@ Since `servworx` communicates directly with the Docker Engine to perform self-he
 │   ├── change_password.html      # Authentication profile page
 │   ├── config.html               # Main live monitoring dashboard
 │   └── login.html                # Web portal login screen
-├── static/                       # Static assets (logo, icons, etc.)
-│   └── logo.svg
+├── static/                       # Static assets served at /static
+│   ├── logo.svg                  # Logo and favicon
+│   ├── css/                      # Compiled login page CSS and font faces
+│   └── fonts/                    # Self-hosted web fonts
+├── web/                          # Tailwind source for static/css/login.css (see web/README.md)
 ├── Dockerfile                    # Multi-stage optimized Docker build instructions
 ├── docker-compose.yaml           # Local build and run
 ├── docker-compose.ghcr.example.yaml # Run the pre-built GHCR image
@@ -365,18 +434,57 @@ Since `servworx` communicates directly with the Docker Engine to perform self-he
 
 ---
 
+## 🔁 Development Workflow
+
+*   Work on a branch and open a pull request; nothing is committed to `main` directly.
+*   Commit messages follow Conventional Commits (`fix(docker): ...`, `docs: ...`, `build(deps): ...`).
+*   Every pull request that changes code runs [`docker-publish.yml`](.github/workflows/docker-publish.yml), which calls [`security.yml`](.github/workflows/security.yml) (tests, golangci-lint, gosec, govulncheck, OSV-Scanner), builds the image and scans it with Trivy. Gitleaks and dependency review run alongside. Pushes to `main` publish the image to GHCR.
+*   Dependabot keeps Go modules, GitHub Actions and the base images current.
+
+Run it locally without installing Go:
+
+```bash
+docker compose up --build -d
+```
+
+The login page stylesheet is generated. After changing classes in `templates/login.html`, rebuild it as described in [`web/README.md`](web/README.md).
+
+## 📐 Coding Standards
+
+*   Format with `gofmt`; the code must pass `golangci-lint` (v2.14.0 in CI) and `gosec` without new findings. A `#nosec` comment needs a reason next to it.
+*   Standard library first. A new dependency needs a good reason.
+*   Validate every input on the server, even when the form already validates it. Validation helpers live in `internal/config` (`IsValidServiceName`, `IsValidContainerName`).
+*   Change config and status only through `config.UpdateConfig` / `config.UpdateStatus`, and re-check indexes inside the callback.
+*   Log through `monitor.LogAction`, which escapes control characters. Never log passwords, tokens or notification URLs.
+*   Serve scripts, styles and fonts from `static/`. No CDNs.
+
+## 🧪 Testing
+
+Tests use only the Go standard library (`testing`, `net/http/httptest`) and sit next to the code as `*_test.go`. They cover sessions, config handling, every HTTP handler, the security middleware, the monitor loop and each notification provider (against local test servers).
+
+```bash
+# In Docker (no local Go needed)
+docker run --rm -v "$PWD:/src" -w /src golang:1.27.5 go test -race ./...
+
+# Or with a local Go toolchain
+go test -race ./...
+```
+
+---
+
 ## 🤝 Contributing
 
-Contributions are welcome! Please feel free to open Issues or submit Pull Requests to help improve `servworx`.
+Contributions are welcome. Open an issue or a pull request.
 
-1. Fork the Project.
-2. Create your Feature Branch (`git checkout -b feature/amazing-feature`).
-3. Commit your Changes (`git commit -m 'Add some amazing-feature'`).
-4. Push to the Branch (`git push origin feature/amazing-feature`).
-5. Open a Pull Request.
+1. Fork the project and create a branch (`git checkout -b fix/short-description`).
+2. Make the change and add or update a test for it. [`internal/handlers/security_test.go`](internal/handlers/security_test.go) and [`internal/monitor/notification_test.go`](internal/monitor/notification_test.go) show the usual test style.
+3. Run the tests and linters (see [Testing](#-testing) and [Coding Standards](#-coding-standards)).
+4. Open a pull request against `main` and wait for CI to pass.
+
+Please report security problems privately through [GitHub security advisories](https://github.com/arumes31/servworx/security/advisories/new) instead of a public issue.
 
 ---
 
 ## 📄 License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details. The bundled fonts keep their own licenses (SIL Open Font License / Apache 2.0, see [`web/README.md`](web/README.md)).

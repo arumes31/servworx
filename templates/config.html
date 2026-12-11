@@ -502,6 +502,7 @@
                     <div id="form-{{ $i }}" class="service-form">
                         <div class="form-group">
                             <label>Service Name <span class="tooltip-icon" data-tooltip="Unique identifier for the dashboard">?</span></label>
+                            <input type="hidden" name="original_name" value="{{ $service.Name }}">
                             <input type="text" name="name" value="{{ $service.Name }}" required pattern="^[a-zA-Z0-9_\-]+$" title="Alphanumeric, dashes, and underscores only" oninput="this.setCustomValidity('')">
                         </div>
                         <div class="form-group">
@@ -715,7 +716,7 @@
             <form method="post" action="/logout" style="display: inline;">
                 <button type="submit" class="btn btn-secondary" style="margin-bottom: 2rem;">Logout</button>
             </form>
-            <p>Powered by <a href="https://github.com/arumes31/servworx" target="_blank">Servworx</a></p>
+            <p>Powered by <a href="https://github.com/arumes31/servworx" target="_blank" rel="noopener noreferrer">Servworx</a></p>
         </div>
     </div>
 
@@ -729,6 +730,7 @@
             
             <form id="delete-form" method="post" action="" onsubmit="handleFormAjax(event, 'Deleting Service...')">
                 <input type="hidden" name="form_action" value="delete">
+                <input type="hidden" name="original_name" id="delete-original-name">
                 <div class="modal-buttons">
                     <button type="button" class="btn btn-secondary" onclick="closeModal('delete-modal')">Cancel</button>
                     <button type="submit" class="btn btn-danger" id="delete-confirm-btn" disabled>Delete Forever</button>
@@ -839,7 +841,8 @@
                     window.location.reload();
                     return null;
                 }
-                throw new Error("Server Error");
+                // Plain-text errors (e.g. 409 for a stale form) are shown as they are.
+                return res.text().then(t => { throw new Error(t && t.length < 200 ? t.trim() : "Server Error"); });
             })
             .then(result => {
                 if (!result) return; // reloading
@@ -852,7 +855,7 @@
                     fetchStatus(); // trigger immediate refresh
                 }
             })
-            .catch(err => showToast("Network error: " + err, "error"))
+            .catch(err => showToast(err.message || "Network error", "error"))
             .finally(() => {
                 btn.classList.remove('loading');
                 if (btnSpan) btnSpan.textContent = originalText;
@@ -871,10 +874,14 @@
                 const url = `/${endpoint}/${index}`;
                 fetch(url, {
                     method: 'POST',
-                    headers: { 'X-Requested-With': 'XMLHttpRequest' }
+                    headers: { 'X-Requested-With': 'XMLHttpRequest' },
+                    // Lets the server refuse if the list changed since this page was rendered.
+                    body: new URLSearchParams({ original_name: name })
                 })
                     .then(res => {
-                        if (res.redirected || res.ok) {
+                        if (res.status === 409) {
+                            showToast("The service list changed. Please reload the page.", "error");
+                        } else if (res.redirected || res.ok) {
                             showToast(action.replace(/_/g, ' ') + ' initiated');
                             fetchStatus();
                         } else { showToast("Failed to initiate action", "error"); }
@@ -889,6 +896,7 @@
             targetDeleteName = name;
             document.getElementById('delete-target-name').textContent = name;
             document.getElementById('delete-form').action = actionUrl;
+            document.getElementById('delete-original-name').value = name;
             document.getElementById('delete-confirm-input').value = "";
             document.getElementById('delete-confirm-btn').disabled = true;
             document.getElementById('delete-modal').style.display = 'flex';

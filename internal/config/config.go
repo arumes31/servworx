@@ -14,6 +14,8 @@ import (
 // range of time.Duration so conversions to durations can never overflow.
 const (
 	DefaultIntervalSeconds     = 60
+	DefaultRetries             = 15
+	DefaultGracePeriodSeconds  = 3600
 	MaxIntervalSeconds         = 7 * 24 * 3600   // one week
 	MaxRetries                 = 1000            //
 	MaxGracePeriodSeconds      = 365 * 24 * 3600 // one year
@@ -32,12 +34,12 @@ var (
 	// ContainerNameRegex defines valid characters for a Docker container name.
 	// Like Docker itself, the first character must be alphanumeric so a name can
 	// never be parsed as a command-line flag (e.g. "-t0").
-	ContainerNameRegex = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+	ContainerNameRegex = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 
 	// ServiceNameRegex defines valid characters for a service name. It matches
 	// the pattern enforced by the web UI and keeps names safe for use in
 	// notification headers (no CR/LF).
-	ServiceNameRegex = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	ServiceNameRegex = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 	cachedConfig *Config
 	cachedStatus *Status
@@ -124,8 +126,19 @@ func (s *ServiceConfig) UnmarshalJSON(data []byte) error {
 }
 
 // clampLimits caps out-of-range values from hand-edited or older config files
-// so they cannot overflow when converted to durations.
+// so they cannot overflow when converted to durations. Missing (zero) interval,
+// retries and grace period get their defaults: zero retries would mean "restart without
+// checking" and zero grace would allow a restart on every cycle.
 func (s *ServiceConfig) clampLimits() {
+	if s.Interval <= 0 {
+		s.Interval = DefaultIntervalSeconds
+	}
+	if s.Retries <= 0 {
+		s.Retries = DefaultRetries
+	}
+	if s.GracePeriod <= 0 {
+		s.GracePeriod = DefaultGracePeriodSeconds
+	}
 	s.Interval = min(s.Interval, MaxIntervalSeconds)
 	s.Retries = min(s.Retries, MaxRetries)
 	s.GracePeriod = min(s.GracePeriod, MaxGracePeriodSeconds)
@@ -229,17 +242,7 @@ func SaveConfig(cfg *Config) error {
 	configMutex.Lock()
 	defer configMutex.Unlock()
 
-	path := filepath.Join(ConfigDir, ConfigFile)
-	if err := os.MkdirAll(filepath.Dir(path), 0750); err != nil {
-		return err
-	}
-
-	data, err := json.MarshalIndent(cfg, "", "    ")
-	if err != nil {
-		return err
-	}
-
-	if err := os.WriteFile(path, data, 0600); err != nil {
+	if err := writeJSON(ConfigFile, cfg); err != nil {
 		return err
 	}
 
@@ -294,17 +297,7 @@ func SaveStatus(status *Status) error {
 	statusMutex.Lock()
 	defer statusMutex.Unlock()
 
-	path := filepath.Join(ConfigDir, StatusFile)
-	if err := os.MkdirAll(filepath.Dir(path), 0750); err != nil {
-		return err
-	}
-
-	data, err := json.MarshalIndent(status, "", "    ")
-	if err != nil {
-		return err
-	}
-
-	if err := os.WriteFile(path, data, 0600); err != nil {
+	if err := writeJSON(StatusFile, status); err != nil {
 		return err
 	}
 
@@ -348,17 +341,7 @@ func UpdateStatus(updateFn func(*Status)) error {
 
 	updateFn(&status)
 
-	path := filepath.Join(ConfigDir, StatusFile)
-	if err := os.MkdirAll(filepath.Dir(path), 0750); err != nil {
-		return err
-	}
-
-	newData, err := json.MarshalIndent(status, "", "    ")
-	if err != nil {
-		return err
-	}
-
-	if err := os.WriteFile(path, newData, 0600); err != nil {
+	if err := writeJSON(StatusFile, status); err != nil {
 		return err
 	}
 
@@ -399,20 +382,40 @@ func UpdateConfig(updateFn func(*Config)) error {
 
 	updateFn(&cfg)
 
-	path := filepath.Join(ConfigDir, ConfigFile)
-	if err := os.MkdirAll(filepath.Dir(path), 0750); err != nil {
-		return err
-	}
-
-	newData, err := json.MarshalIndent(cfg, "", "    ")
-	if err != nil {
-		return err
-	}
-
-	if err := os.WriteFile(path, newData, 0600); err != nil {
+	if err := writeJSON(ConfigFile, cfg); err != nil {
 		return err
 	}
 
 	cachedConfig = &cfg
 	return nil
+}
+
+// writeJSON writes v to ConfigDir/name atomically: it writes a temporary file
+// and renames it over the old one, so a crash mid-write never leaves a
+// truncated file that would stop servworx from starting.
+func writeJSON(name string, v any) error {
+	if err := os.MkdirAll(ConfigDir, 0750); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(v, "", "    ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(ConfigDir, name+".*.tmp")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }() // no-op after a successful rename
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), filepath.Join(ConfigDir, name))
 }

@@ -20,7 +20,7 @@ func requireAuth(next http.HandlerFunc) http.HandlerFunc {
 		if username == "admin" && r.URL.Path != "/change_password" && r.URL.Path != "/logout" {
 			cfg, err := config.LoadConfig()
 			if err == nil {
-				if checkPassword("changeme", cfg.Users["admin"]) {
+				if isDefaultPassword(cfg.Users["admin"]) {
 					http.Redirect(w, r, "/change_password", http.StatusSeeOther)
 					return
 				}

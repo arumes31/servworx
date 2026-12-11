@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -37,9 +36,7 @@ func HandleLoginGET(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleLoginPOST(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB limit
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "Request too large", http.StatusRequestEntityTooLarge)
+	if !parseForm(w, r) {
 		return
 	}
 
@@ -54,8 +51,16 @@ func HandleLoginPOST(w http.ResponseWriter, r *http.Request) {
 	username := r.FormValue("username")
 	password := r.FormValue("password")
 
-	ipKey := clientIP(r)
+	ipKey := loginClientKey(clientIP(r))
 	now := time.Now()
+	if len(username) > maxUsernameLen {
+		// Never a real account. Count it against the client only, so it cannot
+		// bloat the per-user throttling map or the log.
+		ipLoginLimiter.fail(ipKey, now)
+		monitor.LogAction("System", fmt.Sprintf("Failed login attempt (over-long username, client %s)", ipKey), "error")
+		_ = templates.ExecuteTemplate(w, "login.html", map[string]string{"error": "Invalid credentials"})
+		return
+	}
 	if ipLoginLimiter.lockedFor(ipKey, now) > 0 || userLoginLimiter.lockedFor(username, now) > 0 {
 		monitor.LogAction(username, fmt.Sprintf("Login blocked: too many failed attempts (client %s)", ipKey), "error")
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -109,7 +114,7 @@ func HandleLoginPOST(w http.ResponseWriter, r *http.Request) {
 	monitor.LogAction(username, "Logged in", "user")
 
 	if username == "admin" {
-		if checkPassword("changeme", storedHash) {
+		if isDefaultPassword(storedHash) {
 			http.Redirect(w, r, "/change_password", http.StatusSeeOther)
 			return
 		}
@@ -130,9 +135,7 @@ func HandleChangePasswordGET(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleChangePasswordPOST(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB limit
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "Request too large", http.StatusRequestEntityTooLarge)
+	if !parseForm(w, r) {
 		return
 	}
 	username, _ := auth.GetSession(r)
@@ -145,7 +148,17 @@ func HandleChangePasswordPOST(w http.ResponseWriter, r *http.Request) {
 		_ = templates.ExecuteTemplate(w, "change_password.html", map[string]string{"error": "System error loading config"})
 		return
 	}
+	// Guessing the current password is throttled like a login, so a hijacked
+	// session cannot be used to brute-force it.
+	now := time.Now()
+	if userLoginLimiter.lockedFor(username, now) > 0 {
+		monitor.LogAction(username, "Password change blocked: too many failed attempts", "error")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_ = templates.ExecuteTemplate(w, "change_password.html", map[string]string{"error": "Too many failed attempts. Please try again later."})
+		return
+	}
 	if !checkPassword(currentPassword, cfg.Users[username]) {
+		userLoginLimiter.fail(username, now)
 		monitor.LogAction(username, "Failed password change (wrong current password)", "error")
 		_ = templates.ExecuteTemplate(w, "change_password.html", map[string]string{"error": "Current password is incorrect"})
 		return
@@ -217,10 +230,52 @@ func HandleConfigGET(w http.ResponseWriter, r *http.Request) {
 	_ = templates.ExecuteTemplate(w, "config.html", data)
 }
 
+// targetServiceName returns the name of the service a form submission is
+// about. Forms send the name they were rendered with (original_name), so a tab
+// opened before another tab added, deleted or renamed services cannot change a
+// different service that now sits at the same index.
+func targetServiceName(w http.ResponseWriter, r *http.Request, idx int, cfg *config.Config) (string, bool) {
+	name := cfg.Services[idx].Name
+	if isStaleForm(r, name) {
+		errStaleList(w) // plain 409, which the dashboard shows as a toast
+		return "", false
+	}
+	return name, true
+}
+
+// isStaleForm reports whether the request was made for a different service
+// than the one now at its index (original_name is sent by the dashboard).
+func isStaleForm(r *http.Request, name string) bool {
+	orig := r.FormValue("original_name")
+	return orig != "" && orig != name
+}
+
+// errStaleList answers an action request from a page rendered before the
+// service list changed.
+func errStaleList(w http.ResponseWriter) {
+	http.Error(w, "The service list changed in the meantime. Please reload the page.", http.StatusConflict)
+}
+
+// serviceIndex returns the index of the service called name, or -1.
+func serviceIndex(c *config.Config, name string) int {
+	for i := range c.Services {
+		if c.Services[i].Name == name {
+			return i
+		}
+	}
+	return -1
+}
+
 func handleDeleteService(w http.ResponseWriter, r *http.Request, username string, idx int, cfg *config.Config) {
-	deletedName := cfg.Services[idx].Name
+	deletedName, ok := targetServiceName(w, r, idx, cfg)
+	if !ok {
+		return
+	}
 	_ = config.UpdateConfig(func(c *config.Config) {
-		c.Services = append(c.Services[:idx], c.Services[idx+1:]...)
+		// Look the service up again under the lock; it may have moved since cfg was loaded.
+		if i := serviceIndex(c, deletedName); i >= 0 {
+			c.Services = append(c.Services[:i], c.Services[i+1:]...)
+		}
 	})
 	_ = config.UpdateStatus(func(s *config.Status) {
 		for i, sts := range s.Services {
@@ -261,6 +316,10 @@ func handleUpdateService(w http.ResponseWriter, r *http.Request, username string
 	}
 
 	containerNames := r.FormValue("container_names")
+	if len(containerNames) > maxContainersLen {
+		renderConfigWithError(w, "Container name list is too long")
+		return
+	}
 	for _, c := range strings.Split(containerNames, ",") {
 		c = strings.TrimSpace(c)
 		if c != "" && !config.IsValidContainerName(c) {
@@ -270,16 +329,24 @@ func handleUpdateService(w http.ResponseWriter, r *http.Request, username string
 		}
 	}
 
-	oldName := cfg.Services[idx].Name
+	oldName, ok := targetServiceName(w, r, idx, cfg)
+	if !ok {
+		return
+	}
 	newName := r.FormValue("name")
 	if !config.IsValidServiceName(newName) {
 		monitor.LogAction(username, "Invalid service name provided", "error")
-		renderConfigWithError(w, "Service name may only contain letters, digits, dashes and underscores")
+		renderConfigWithError(w, "Service name may only contain letters, digits, dashes and underscores (at most 64 characters)")
+		return
+	}
+	if newName != oldName && serviceIndex(cfg, newName) >= 0 {
+		monitor.LogAction(username, fmt.Sprintf("Duplicate service name provided: %s", newName), "error")
+		renderConfigWithError(w, fmt.Sprintf("A service named %s already exists", newName))
 		return
 	}
 
 	websiteURL := r.FormValue("website_url")
-	if u, err := url.Parse(websiteURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if u, err := url.Parse(websiteURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || len(websiteURL) > maxURLLen {
 		monitor.LogAction(username, "Invalid website URL provided", "error")
 		renderConfigWithError(w, "Website URL must be an http:// or https:// URL")
 		return
@@ -301,6 +368,10 @@ func handleUpdateService(w http.ResponseWriter, r *http.Request, username string
 
 	quietHoursStart := r.FormValue("quiet_hours_start")
 	quietHoursEnd := r.FormValue("quiet_hours_end")
+	if !isValidQuietHour(quietHoursStart) || !isValidQuietHour(quietHoursEnd) {
+		renderConfigWithError(w, "Quiet hours must be given as HH:MM")
+		return
+	}
 
 	// Clamp before multiplying so huge inputs cannot overflow.
 	repeatIntervalMin, _ := strconv.Atoi(r.FormValue("alert_repeat_interval"))
@@ -310,30 +381,41 @@ func handleUpdateService(w http.ResponseWriter, r *http.Request, username string
 	alertMaxRepeats, _ := strconv.Atoi(r.FormValue("alert_max_repeats"))
 	alertMaxRepeats = max(min(alertMaxRepeats, config.MaxAlertRepeats), 0)
 
+	updated := false
 	_ = config.UpdateConfig(func(c *config.Config) {
-		c.Services[idx].Name = newName
-		c.Services[idx].WebsiteURL = websiteURL
-		c.Services[idx].ContainerNames = containerNames
-		c.Services[idx].Retries = retries
-		c.Services[idx].Interval = interval
-		c.Services[idx].GracePeriod = gracePeriod
-		c.Services[idx].AcceptedStatusCodes = codes
-		c.Services[idx].InsecureSkipVerify = insecureSkip
-		c.Services[idx].EnableWebhook = enableWebhook
-		c.Services[idx].EnableTeams = enableTeams
-		c.Services[idx].EnableTelegram = enableTelegram
-		c.Services[idx].EnableEmail = enableEmail
-		c.Services[idx].EnableDiscord = enableDiscord
-		c.Services[idx].EnableGotify = enableGotify
-		c.Services[idx].EnablePushover = enablePushover
-		c.Services[idx].QuietHoursStart = quietHoursStart
-		c.Services[idx].QuietHoursEnd = quietHoursEnd
-		c.Services[idx].AlertOnFailure = alertOnFailure
-		c.Services[idx].AlertOnRecovery = alertOnRecovery
-		c.Services[idx].AlertOnRestart = alertOnRestart
-		c.Services[idx].AlertRepeatInterval = alertRepeatInterval
-		c.Services[idx].AlertMaxRepeats = alertMaxRepeats
+		// Look the service up again under the lock; it may have moved since cfg was loaded.
+		i := serviceIndex(c, oldName)
+		if i < 0 || (newName != oldName && serviceIndex(c, newName) >= 0) {
+			return
+		}
+		updated = true
+		c.Services[i].Name = newName
+		c.Services[i].WebsiteURL = websiteURL
+		c.Services[i].ContainerNames = containerNames
+		c.Services[i].Retries = retries
+		c.Services[i].Interval = interval
+		c.Services[i].GracePeriod = gracePeriod
+		c.Services[i].AcceptedStatusCodes = codes
+		c.Services[i].InsecureSkipVerify = insecureSkip
+		c.Services[i].EnableWebhook = enableWebhook
+		c.Services[i].EnableTeams = enableTeams
+		c.Services[i].EnableTelegram = enableTelegram
+		c.Services[i].EnableEmail = enableEmail
+		c.Services[i].EnableDiscord = enableDiscord
+		c.Services[i].EnableGotify = enableGotify
+		c.Services[i].EnablePushover = enablePushover
+		c.Services[i].QuietHoursStart = quietHoursStart
+		c.Services[i].QuietHoursEnd = quietHoursEnd
+		c.Services[i].AlertOnFailure = alertOnFailure
+		c.Services[i].AlertOnRecovery = alertOnRecovery
+		c.Services[i].AlertOnRestart = alertOnRestart
+		c.Services[i].AlertRepeatInterval = alertRepeatInterval
+		c.Services[i].AlertMaxRepeats = alertMaxRepeats
 	})
+	if !updated {
+		renderConfigWithError(w, "The service list changed in the meantime. Please reload the page and try again.")
+		return
+	}
 
 	if oldName != newName {
 		_ = config.UpdateStatus(func(s *config.Status) {
@@ -353,8 +435,9 @@ func handleUpdateService(w http.ResponseWriter, r *http.Request, username string
 }
 
 func HandleUpdateServicePOST(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB limit
-	_ = r.ParseForm()
+	if !parseForm(w, r) {
+		return
+	}
 	username, _ := auth.GetSession(r)
 	idx, ok := parseIndex(w, r)
 	if !ok {
@@ -388,6 +471,9 @@ func HandleUpdateServicePOST(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleForceRestartPOST(w http.ResponseWriter, r *http.Request) {
+	if !parseForm(w, r) {
+		return
+	}
 	username, _ := auth.GetSession(r)
 	idx, ok := parseIndex(w, r)
 	if !ok {
@@ -405,49 +491,20 @@ func HandleForceRestartPOST(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	svc := cfg.Services[idx]
+	if isStaleForm(r, cfg.Services[idx].Name) {
+		errStaleList(w)
+		return
+	}
 
-	go func(names, name string, user string) {
-		containers := strings.Split(names, ",")
-		restartSucceeded := true
-		for _, c := range containers {
-			c = strings.TrimSpace(c)
-			if c == "" {
-				continue
-			}
-			if !config.IsValidContainerName(c) {
-				monitor.LogAction(user, fmt.Sprintf("Invalid container name blocked from restart: %s", c), "error")
-				restartSucceeded = false
-				continue
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			// The "--" separator keeps the validated name from being parsed as a flag.
-			// #nosec G204 -- validated, non-flag argument passed after "--"
-			cmd := exec.CommandContext(ctx, "docker", "restart", "--", c)
-			if err := cmd.Run(); err != nil {
-				monitor.LogAction(user, fmt.Sprintf("Error restarting container %s: %v", c, err), "error")
-				restartSucceeded = false
-			}
-			cancel()
-		}
-
-		if restartSucceeded {
-			nowStr := time.Now().Format("2006-01-02 15:04:05")
-			_ = config.UpdateStatus(func(s *config.Status) {
-				for i := range s.Services {
-					if s.Services[i].Name == name {
-						s.Services[i].LastFailure = &nowStr
-					}
-				}
-			})
-			monitor.LogAction(user, fmt.Sprintf("Forced restart for service: %s", name), "user")
-		}
-	}(svc.ContainerNames, svc.Name, username)
+	go monitor.ManualRestart(cfg.Services[idx], username)
 
 	http.Redirect(w, r, "/config", http.StatusSeeOther)
 }
 
 func HandlePauseMonitoringPOST(w http.ResponseWriter, r *http.Request) {
+	if !parseForm(w, r) {
+		return
+	}
 	username, _ := auth.GetSession(r)
 	idx, ok := parseIndex(w, r)
 	if !ok {
@@ -466,11 +523,16 @@ func HandlePauseMonitoringPOST(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var paused bool
-	var name string
+	name := cfg.Services[idx].Name
+	if isStaleForm(r, name) {
+		errStaleList(w)
+		return
+	}
 	_ = config.UpdateConfig(func(c *config.Config) {
-		c.Services[idx].Paused = !c.Services[idx].Paused
-		paused = c.Services[idx].Paused
-		name = c.Services[idx].Name
+		if i := serviceIndex(c, name); i >= 0 {
+			c.Services[i].Paused = !c.Services[i].Paused
+			paused = c.Services[i].Paused
+		}
 	})
 
 	action := "resumed"
@@ -563,7 +625,13 @@ func HandleAddServicePOST(w http.ResponseWriter, r *http.Request) {
 
 	var newName string
 	_ = config.UpdateConfig(func(c *config.Config) {
-		newName = fmt.Sprintf("Service%d", len(c.Services)+1)
+		// Count up until the name is free: after a delete, len+1 can already be taken.
+		for n := len(c.Services) + 1; ; n++ {
+			newName = fmt.Sprintf("Service%d", n)
+			if serviceIndex(c, newName) < 0 {
+				break
+			}
+		}
 		c.Services = append(c.Services, config.ServiceConfig{
 			Name:                newName,
 			WebsiteURL:          "http://example.com",

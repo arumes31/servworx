@@ -230,13 +230,15 @@ func sendTelegram(svc config.ServiceConfig, status string, detail string) error 
 		emoji = "✅"
 	}
 
-	text := fmt.Sprintf("%s *servworx Alert*\n\n*Service:* %s\n*URL:* %s\n*Status:* %s\n\n*Detail:* %s\n*Containers:* `%s`",
+	// Plain text: with parse_mode Markdown, an underscore in a service name or
+	// URL (e.g. "my_app") opens an unclosed italic span and Telegram rejects
+	// the whole message.
+	text := fmt.Sprintf("%s servworx Alert\n\nService: %s\nURL: %s\nStatus: %s\n\nDetail: %s\nContainers: %s",
 		emoji, svc.Name, svc.WebsiteURL, strings.ToUpper(status), detail, svc.ContainerNames)
 
 	payload := map[string]interface{}{
-		"chat_id":    chatID,
-		"text":       text,
-		"parse_mode": "Markdown",
+		"chat_id": chatID,
+		"text":    text,
 	}
 
 	data, err := json.Marshal(payload)
@@ -381,7 +383,7 @@ func sendGotify(svc config.ServiceConfig, status string, detail string) error {
 	}
 
 	gotifyURL = strings.TrimRight(gotifyURL, "/")
-	apiURL := fmt.Sprintf("%s/message?token=%s", gotifyURL, token)
+	apiURL := gotifyURL + "/message"
 
 	emoji := "🚨"
 	priority := 8
@@ -408,9 +410,16 @@ func sendGotify(svc config.ServiceConfig, status string, detail string) error {
 		return redactRequestError("gotify", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	// Header instead of ?token=, so the token stays out of URLs and proxy logs.
+	req.Header.Set("X-Gotify-Key", token)
+
+	// Go copies custom headers to redirect targets, so do not follow redirects:
+	// the token must not reach another host or a plain-HTTP URL.
+	client := *defaultHttpClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 	// #nosec G704
-	resp, err := defaultHttpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return redactRequestError("gotify", err)
 	}

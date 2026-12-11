@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/arumes31/servworx/internal/auth"
 	"github.com/arumes31/servworx/internal/config"
@@ -79,7 +81,11 @@ func HandleAPILogsStreamGET(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cfg, _ := config.LoadConfig()
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		http.Error(w, "System error loading config", http.StatusInternalServerError)
+		return
+	}
 	if idx < 0 || idx >= len(cfg.Services) {
 		http.Error(w, "Invalid service index", http.StatusBadRequest)
 		return
@@ -142,31 +148,34 @@ func HandleAPILogsStreamGET(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	buf := make([]byte, 1024)
-	for {
-		n, err := stdoutPipe.Read(buf)
-		if ctx.Err() != nil {
-			break
+	// Read line by line, so normal lines are never split across two events.
+	// ReadLine returns lines longer than the 64 KiB buffer in pieces, which
+	// keeps memory bounded without stopping the stream.
+	reader := bufio.NewReaderSize(stdoutPipe, 64*1024)
+	var carry []byte // incomplete UTF-8 sequence held back from the previous piece
+	for ctx.Err() == nil {
+		chunk, isPrefix, err := reader.ReadLine()
+		chunk = append(carry, chunk...)
+		carry = nil
+		if isPrefix {
+			chunk, carry = splitIncompleteRune(chunk)
 		}
-		if n > 0 {
-			lines := strings.Split(string(buf[:n]), "\n")
-			for _, line := range lines {
-				if line != "" {
-					_, _ = fmt.Fprintf(w, "data: %s\n\n", strings.ReplaceAll(line, "\r", ""))
-				}
-			}
+		if line := strings.ReplaceAll(string(chunk), "\r", ""); line != "" {
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", line)
 			flusher.Flush()
 		}
 		if err != nil {
 			break
 		}
 	}
+	cancel()
 	_ = cmd.Wait()
 }
 
 func HandleAPINotificationTestPOST(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB limit
-	_ = r.ParseForm()
+	if !parseForm(w, r) {
+		return
+	}
 
 	idxStr := r.FormValue("index")
 	idx, err := strconv.Atoi(idxStr)
@@ -209,8 +218,9 @@ func HandleAPINotificationTestPOST(w http.ResponseWriter, r *http.Request) {
 const maxSnoozeMinutes = 365 * 24 * 60
 
 func HandleAPISnoozePOST(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB limit
-	_ = r.ParseForm()
+	if !parseForm(w, r) {
+		return
+	}
 
 	username, _ := auth.GetSession(r)
 	idx, ok := parseIndex(w, r)
@@ -255,9 +265,24 @@ func HandleAPISnoozePOST(w http.ResponseWriter, r *http.Request) {
 	if snoozeUntil == 0 {
 		action = "Alerts unsnoozed"
 	}
+	// No monitor restart: alerts read the saved config each time, and a restart
+	// would reset the failure count of every service.
 	monitor.LogAction(username, fmt.Sprintf("%s for service %s", action, svcName), "user")
-	monitor.RestartMonitoring()
 
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = fmt.Fprintf(w, `{"success": true, "message": %q}`, action)
+}
+
+// splitIncompleteRune splits off a UTF-8 sequence cut short at the end of b,
+// so a long log line sent in pieces never splits a character across events.
+func splitIncompleteRune(b []byte) (complete, rest []byte) {
+	for i := 1; i <= utf8.UTFMax && i <= len(b); i++ {
+		if utf8.RuneStart(b[len(b)-i]) {
+			if !utf8.FullRune(b[len(b)-i:]) {
+				return b[:len(b)-i], append([]byte(nil), b[len(b)-i:]...)
+			}
+			break
+		}
+	}
+	return b, nil
 }

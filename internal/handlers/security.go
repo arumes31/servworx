@@ -138,16 +138,38 @@ func clientIP(r *http.Request) string {
 	return remote.String()
 }
 
-// securityHeaders adds basic hardening headers to every response. The pages use
-// inline scripts and styles, so the CSP only restricts framing, plugins, the
-// base URL and form targets.
+// loginClientKey is the login throttling key of a client address. IPv6 clients
+// are grouped by /64, because a single client usually controls a whole /64 and
+// could otherwise use a fresh address for every attempt.
+func loginClientKey(ip string) string {
+	if a, err := netip.ParseAddr(ip); err == nil && a.Is6() {
+		if p, err := a.Prefix(64); err == nil {
+			return p.String()
+		}
+	}
+	return ip
+}
+
+// securityHeaders adds basic hardening headers to every response. The CSP only
+// allows resources from servworx itself (no third-party scripts, styles or
+// fonts); inline scripts and styles stay allowed because the pages use them.
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'")
+		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
+		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		if isSecureRequest(r) {
+			h.Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		if !strings.HasPrefix(r.URL.Path, "/static/") {
+			// Pages and API responses hold live state; keep them out of caches
+			// so they are not shown from history after logout.
+			h.Set("Cache-Control", "no-store")
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -158,7 +180,12 @@ func securityHeaders(next http.Handler) http.Handler {
 // matches the Host, which blocks CSRF from other sites, including sibling
 // subdomains.
 func Protect(next http.Handler) http.Handler {
-	return securityHeaders(http.NewCrossOriginProtection().Handler(next))
+	limited := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Every form is small. Capping all bodies here means no handler can forget it.
+		r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
+		next.ServeHTTP(w, r)
+	})
+	return securityHeaders(http.NewCrossOriginProtection().Handler(limited))
 }
 
 // Login throttling settings.

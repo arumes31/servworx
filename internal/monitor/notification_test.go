@@ -123,6 +123,10 @@ func TestSendTelegram(t *testing.T) {
 	if !strings.Contains(receivedPayload["text"].(string), "TelegramService") {
 		t.Errorf("expected payload text to contain TelegramService, got %v", receivedPayload["text"])
 	}
+	// Plain text: Markdown would make Telegram reject names like "my_app".
+	if _, ok := receivedPayload["parse_mode"]; ok {
+		t.Errorf("expected no parse_mode, got %v", receivedPayload["parse_mode"])
+	}
 }
 
 func TestSendTelegramMissingConfig(t *testing.T) {
@@ -305,7 +309,7 @@ func TestSendGotify(t *testing.T) {
 	var receivedPayload map[string]interface{}
 	var requestURL string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestURL = r.URL.String()
+		requestURL = r.URL.String() + " key=" + r.Header.Get("X-Gotify-Key")
 		body, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(body, &receivedPayload)
 		w.WriteHeader(http.StatusOK)
@@ -328,8 +332,8 @@ func TestSendGotify(t *testing.T) {
 		t.Fatalf("sendGotify failed: %v", err)
 	}
 
-	if !strings.Contains(requestURL, "token=mock-token") {
-		t.Errorf("expected request URL to contain token=mock-token, got %s", requestURL)
+	if requestURL != "/message key=mock-token" {
+		t.Errorf("expected the token only in the X-Gotify-Key header, got %s", requestURL)
 	}
 	if !strings.Contains(receivedPayload["title"].(string), "GotifyService") {
 		t.Errorf("expected title to contain GotifyService, got %v", receivedPayload["title"])
@@ -359,5 +363,23 @@ func TestIsQuietHours(t *testing.T) {
 func TestHeaderSafe(t *testing.T) {
 	if got := headerSafe("svc\r\nBcc: evil@example.com"); strings.ContainsAny(got, "\r\n") {
 		t.Errorf("headerSafe left CR/LF in %q", got)
+	}
+}
+
+func TestSendGotifyDoesNotFollowRedirects(t *testing.T) {
+	followed := false
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { followed = true }))
+	defer other.Close()
+	ts := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
+	defer ts.Close()
+
+	t.Setenv("NOTIFICATION_GOTIFY_URL", ts.URL)
+	t.Setenv("NOTIFICATION_GOTIFY_TOKEN", "mock-token")
+
+	if err := sendGotify(config.ServiceConfig{Name: "svc"}, "Down", "detail"); err == nil {
+		t.Error("a redirect must be reported as a failed delivery")
+	}
+	if followed {
+		t.Error("the request with the token followed the redirect")
 	}
 }
