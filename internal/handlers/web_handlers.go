@@ -36,7 +36,7 @@ func HandleLoginGET(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleLoginPOST(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB limit
+	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "Request too large", http.StatusRequestEntityTooLarge)
 		return
@@ -52,8 +52,12 @@ func HandleLoginPOST(w http.ResponseWriter, r *http.Request) {
 
 	username := r.FormValue("username")
 	password := r.FormValue("password")
+	if len(username) > maxUsernameLen {
+		// Never a real account; cap it so it cannot bloat the throttling map or the log.
+		username = username[:maxUsernameLen]
+	}
 
-	ipKey := clientIP(r)
+	ipKey := loginClientKey(clientIP(r))
 	now := time.Now()
 	if ipLoginLimiter.lockedFor(ipKey, now) > 0 || userLoginLimiter.lockedFor(username, now) > 0 {
 		monitor.LogAction(username, fmt.Sprintf("Login blocked: too many failed attempts (client %s)", ipKey), "error")
@@ -129,7 +133,7 @@ func HandleChangePasswordGET(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleChangePasswordPOST(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB limit
+	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "Request too large", http.StatusRequestEntityTooLarge)
 		return
@@ -144,7 +148,17 @@ func HandleChangePasswordPOST(w http.ResponseWriter, r *http.Request) {
 		_ = templates.ExecuteTemplate(w, "change_password.html", map[string]string{"error": "System error loading config"})
 		return
 	}
+	// Guessing the current password is throttled like a login, so a hijacked
+	// session cannot be used to brute-force it.
+	now := time.Now()
+	if userLoginLimiter.lockedFor(username, now) > 0 {
+		monitor.LogAction(username, "Password change blocked: too many failed attempts", "error")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_ = templates.ExecuteTemplate(w, "change_password.html", map[string]string{"error": "Too many failed attempts. Please try again later."})
+		return
+	}
 	if !checkPassword(currentPassword, cfg.Users[username]) {
+		userLoginLimiter.fail(username, now)
 		monitor.LogAction(username, "Failed password change (wrong current password)", "error")
 		_ = templates.ExecuteTemplate(w, "change_password.html", map[string]string{"error": "Current password is incorrect"})
 		return
@@ -302,6 +316,10 @@ func handleUpdateService(w http.ResponseWriter, r *http.Request, username string
 	}
 
 	containerNames := r.FormValue("container_names")
+	if len(containerNames) > maxContainersLen {
+		renderConfigWithError(w, "Container name list is too long")
+		return
+	}
 	for _, c := range strings.Split(containerNames, ",") {
 		c = strings.TrimSpace(c)
 		if c != "" && !config.IsValidContainerName(c) {
@@ -318,7 +336,7 @@ func handleUpdateService(w http.ResponseWriter, r *http.Request, username string
 	newName := r.FormValue("name")
 	if !config.IsValidServiceName(newName) {
 		monitor.LogAction(username, "Invalid service name provided", "error")
-		renderConfigWithError(w, "Service name may only contain letters, digits, dashes and underscores")
+		renderConfigWithError(w, "Service name may only contain letters, digits, dashes and underscores (at most 64 characters)")
 		return
 	}
 	if newName != oldName && serviceIndex(cfg, newName) >= 0 {
@@ -328,7 +346,7 @@ func handleUpdateService(w http.ResponseWriter, r *http.Request, username string
 	}
 
 	websiteURL := r.FormValue("website_url")
-	if u, err := url.Parse(websiteURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if u, err := url.Parse(websiteURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || len(websiteURL) > maxURLLen {
 		monitor.LogAction(username, "Invalid website URL provided", "error")
 		renderConfigWithError(w, "Website URL must be an http:// or https:// URL")
 		return
@@ -350,6 +368,10 @@ func handleUpdateService(w http.ResponseWriter, r *http.Request, username string
 
 	quietHoursStart := r.FormValue("quiet_hours_start")
 	quietHoursEnd := r.FormValue("quiet_hours_end")
+	if !isValidQuietHour(quietHoursStart) || !isValidQuietHour(quietHoursEnd) {
+		renderConfigWithError(w, "Quiet hours must be given as HH:MM")
+		return
+	}
 
 	// Clamp before multiplying so huge inputs cannot overflow.
 	repeatIntervalMin, _ := strconv.Atoi(r.FormValue("alert_repeat_interval"))
@@ -413,7 +435,7 @@ func handleUpdateService(w http.ResponseWriter, r *http.Request, username string
 }
 
 func HandleUpdateServicePOST(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB limit
+	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 	_ = r.ParseForm()
 	username, _ := auth.GetSession(r)
 	idx, ok := parseIndex(w, r)

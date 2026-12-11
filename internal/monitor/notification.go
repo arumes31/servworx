@@ -383,7 +383,7 @@ func sendGotify(svc config.ServiceConfig, status string, detail string) error {
 	}
 
 	gotifyURL = strings.TrimRight(gotifyURL, "/")
-	apiURL := fmt.Sprintf("%s/message?token=%s", gotifyURL, token)
+	apiURL := gotifyURL + "/message"
 
 	emoji := "🚨"
 	priority := 8
@@ -410,6 +410,8 @@ func sendGotify(svc config.ServiceConfig, status string, detail string) error {
 		return redactRequestError("gotify", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	// Header instead of ?token=, so the token stays out of URLs and proxy logs.
+	req.Header.Set("X-Gotify-Key", token)
 
 	// #nosec G704
 	resp, err := defaultHttpClient.Do(req)

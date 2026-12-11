@@ -173,7 +173,7 @@ func HandleAPILogsStreamGET(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleAPINotificationTestPOST(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB limit
+	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 	_ = r.ParseForm()
 
 	idxStr := r.FormValue("index")
@@ -217,7 +217,7 @@ func HandleAPINotificationTestPOST(w http.ResponseWriter, r *http.Request) {
 const maxSnoozeMinutes = 365 * 24 * 60
 
 func HandleAPISnoozePOST(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 10<<20) // 10MB limit
+	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
 	_ = r.ParseForm()
 
 	username, _ := auth.GetSession(r)

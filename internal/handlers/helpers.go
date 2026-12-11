@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
 	"html/template"
@@ -43,7 +44,7 @@ func checkPassword(password, storedHash string) bool {
 	}
 	if len(storedHash) == 64 {
 		sum := sha256.Sum256([]byte(password))
-		return hex.EncodeToString(sum[:]) == storedHash
+		return subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(storedHash)) == 1
 	}
 	return false
 }
@@ -179,6 +180,26 @@ func parseIndex(w http.ResponseWriter, r *http.Request) (int, bool) {
 	return idx, true
 }
 
+// Limits for submitted forms.
+const (
+	maxFormBytes     = 64 << 10 // request body of any form
+	maxUsernameLen   = 128
+	maxURLLen        = 2048
+	maxContainersLen = 1024 // whole comma separated list
+	maxStatusCodes   = 20
+	quietHourLayout  = "15:04"
+)
+
+// isValidQuietHour accepts an empty value or a zero-padded 24h "HH:MM" time,
+// the only form isQuietHours compares correctly.
+func isValidQuietHour(v string) bool {
+	if v == "" {
+		return true
+	}
+	_, err := time.Parse(quietHourLayout, v)
+	return err == nil && len(v) == len(quietHourLayout)
+}
+
 func parseStatusCodes(codesStr string) ([]int, error) {
 	var codes []int
 	if strings.TrimSpace(codesStr) == "" {
@@ -191,6 +212,9 @@ func parseStatusCodes(codesStr string) ([]int, error) {
 			c, err := strconv.Atoi(p)
 			if err != nil {
 				return nil, err
+			}
+			if c < 100 || c > 599 || len(codes) >= maxStatusCodes {
+				return nil, fmt.Errorf("invalid status code list")
 			}
 			codes = append(codes, c)
 		}

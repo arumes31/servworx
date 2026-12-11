@@ -34,12 +34,12 @@ var (
 	// ContainerNameRegex defines valid characters for a Docker container name.
 	// Like Docker itself, the first character must be alphanumeric so a name can
 	// never be parsed as a command-line flag (e.g. "-t0").
-	ContainerNameRegex = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+	ContainerNameRegex = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 
 	// ServiceNameRegex defines valid characters for a service name. It matches
 	// the pattern enforced by the web UI and keeps names safe for use in
 	// notification headers (no CR/LF).
-	ServiceNameRegex = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	ServiceNameRegex = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 	cachedConfig *Config
 	cachedStatus *Status

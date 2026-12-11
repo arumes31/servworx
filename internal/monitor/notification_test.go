@@ -309,7 +309,7 @@ func TestSendGotify(t *testing.T) {
 	var receivedPayload map[string]interface{}
 	var requestURL string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestURL = r.URL.String()
+		requestURL = r.URL.String() + " key=" + r.Header.Get("X-Gotify-Key")
 		body, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(body, &receivedPayload)
 		w.WriteHeader(http.StatusOK)
@@ -332,8 +332,8 @@ func TestSendGotify(t *testing.T) {
 		t.Fatalf("sendGotify failed: %v", err)
 	}
 
-	if !strings.Contains(requestURL, "token=mock-token") {
-		t.Errorf("expected request URL to contain token=mock-token, got %s", requestURL)
+	if requestURL != "/message key=mock-token" {
+		t.Errorf("expected the token only in the X-Gotify-Key header, got %s", requestURL)
 	}
 	if !strings.Contains(receivedPayload["title"].(string), "GotifyService") {
 		t.Errorf("expected title to contain GotifyService, got %v", receivedPayload["title"])

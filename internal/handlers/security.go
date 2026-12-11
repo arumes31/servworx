@@ -138,6 +138,18 @@ func clientIP(r *http.Request) string {
 	return remote.String()
 }
 
+// loginClientKey is the login throttling key of a client address. IPv6 clients
+// are grouped by /64, because a single client usually controls a whole /64 and
+// could otherwise use a fresh address for every attempt.
+func loginClientKey(ip string) string {
+	if a, err := netip.ParseAddr(ip); err == nil && a.Is6() {
+		if p, err := a.Prefix(64); err == nil {
+			return p.String()
+		}
+	}
+	return ip
+}
+
 // securityHeaders adds basic hardening headers to every response. The CSP only
 // allows resources from servworx itself (no third-party scripts, styles or
 // fonts); inline scripts and styles stay allowed because the pages use them.
@@ -148,6 +160,16 @@ func securityHeaders(next http.Handler) http.Handler {
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
+		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		if isSecureRequest(r) {
+			h.Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		if !strings.HasPrefix(r.URL.Path, "/static/") {
+			// Pages and API responses hold live state; keep them out of caches
+			// so they are not shown from history after logout.
+			h.Set("Cache-Control", "no-store")
+		}
 		next.ServeHTTP(w, r)
 	})
 }

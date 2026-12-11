@@ -35,5 +35,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./config:/app/config
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
 
