@@ -34,6 +34,8 @@ docker compose -f docker-compose.ghcr.example.yaml up -d
 until [ -f config/initial_admin_password ]; do sleep 1; done; cat config/initial_admin_password
 ```
 
+Keep the compose file in a persistent directory (not `/tmp`): `./config` is mounted relative to it, and `docker compose` needs it for later updates and restarts. The image has a built-in `HEALTHCHECK` on `/login`.
+
 Then sign in as `admin` through a TLS reverse proxy pointing at port `7676` (login is only accepted over HTTPS). Details in [Getting Started](#-getting-started).
 
 ## 📸 Dashboards

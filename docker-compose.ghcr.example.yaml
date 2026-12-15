@@ -6,6 +6,8 @@ services:
     ports:
       - "7676:5000"
     environment:
+      # At least one active entry: Compose v5 rejects an empty (all-commented) environment
+      - TZ=UTC
       # --- Initial admin password (first start only; otherwise a random one is written to ./config/initial_admin_password) ---
       # - ADMIN_PASSWORD=change-this-to-a-long-secret
 
