@@ -18,4 +18,6 @@ COPY --from=builder /app/static ./static
 RUN mkdir -p /app/config
 
 EXPOSE 5000
+# busybox wget ships with alpine; /login is the only unauthenticated page
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD wget -q -O /dev/null http://127.0.0.1:5000/login || exit 1
 CMD ["./servworx"]
