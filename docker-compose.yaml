@@ -1,9 +1,12 @@
 services:
   monitor:
     container_name: servworx
+    image: ghcr.io/arumes31/servworx:latest
+    # Plain `up` pulls :latest; `up --build` builds this checkout (tagged with the ghcr name).
     build:
       context: .
       dockerfile: Dockerfile
+    pull_policy: always
     ports:
       - "7676:5000"
     environment:
