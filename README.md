@@ -426,7 +426,7 @@ Since `servworx` communicates directly with the Docker Engine to perform self-he
 │   └── fonts/                    # Self-hosted web fonts
 ├── web/                          # Tailwind source for static/css/login.css (see web/README.md)
 ├── Dockerfile                    # Multi-stage optimized Docker build instructions
-├── docker-compose.yaml           # Local build and run
+├── docker-compose.yaml           # Runs the published GHCR image (`docker compose up`); `docker compose up --build` runs your checkout instead
 ├── docker-compose.ghcr.example.yaml # Run the pre-built GHCR image
 ├── assets/readme/                # README artwork
 ├── LICENSE                       # MIT License file
