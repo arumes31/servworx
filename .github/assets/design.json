@@ -1,0 +1,20 @@
+[
+  "servworx",
+  "Monitor Docker services and restart failed containers",
+  "#135DA5",
+  "#0D9A81",
+  "M10 32h12l8-17 10 38 8-21h19 M54 10h13v13 M67 10L53 24",
+  [
+    "Poll the service",
+    "Check failure count",
+    "Restart and verify"
+  ],
+  [
+    "HTTP monitoring",
+    "Managed restarts",
+    "Startup grace",
+    "Live logs",
+    "Alert channels",
+    "Admin UI"
+  ]
+]
