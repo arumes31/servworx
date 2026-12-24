@@ -6,7 +6,7 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -o servworx ./cmd/servworx
 
-FROM alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS runtime
+FROM alpine@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS runtime
 # CI builds this stage with no-cache-filters: runtime, so the upgrade always
 # pulls current Alpine security fixes instead of reusing a cached layer.
 RUN apk upgrade --no-cache && apk add --no-cache docker-cli
